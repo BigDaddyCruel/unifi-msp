@@ -16,6 +16,7 @@ class BaseProvider(ABC):
     async def fetch_snapshots(
         self,
         on_progress: ProgressCallback | None = None,
+        target_external_site_ids: set[str] | None = None,
     ) -> list[NormalizedSiteSnapshot]:
         """Collect normalized read-only snapshots for all sites accessible to this connector."""
         raise NotImplementedError

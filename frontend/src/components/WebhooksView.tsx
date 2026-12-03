@@ -48,12 +48,15 @@ export function WebhooksView({ user, webhooks, busy, onCreate, onDelete, onTest 
 
   return (
     <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
-      <div className="lg:col-span-7 xl:col-span-8 border-r border-[#232730] bg-[#0d0e11] flex flex-col min-h-0">
-        <div className="px-3 py-2 border-b border-[#232730] bg-[#14161a] flex items-center justify-between">
-          <div className="text-[12.5px] font-semibold text-[#e4e7ec]">
-            Webhook Targets <span className="font-mono text-[#7e8796] ml-1">({webhooks.length})</span>
+      <div className="lg:col-span-7 xl:col-span-8 border-r-2 border-pane surface-canvas flex flex-col min-h-0">
+        <div className="px-3 py-2 border-b border-rose-500/35 bg-gradient-to-r from-rose-500/12 via-[#181f2e] to-[#181f2e] flex items-center justify-between">
+          <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[#f1f5f9]">
+            <span className="h-2 w-2 rounded-full bg-rose-400" />
+            <span>
+              Webhook Targets <span className="font-mono text-rose-300/80 ml-1">({webhooks.length})</span>
+            </span>
           </div>
-          <span className="text-[11px] font-mono text-[#7e8796]">HMAC-SHA256 (X-NetPosture-Signature)</span>
+          <span className="text-[11px] font-mono text-[#94a0b4]">HMAC-SHA256 (X-NetPosture-Signature)</span>
         </div>
 
         <div className="flex-1 overflow-auto">
@@ -65,7 +68,7 @@ export function WebhooksView({ user, webhooks, busy, onCreate, onDelete, onTest 
             </div>
           ) : (
             <table className="w-full text-left border-collapse">
-              <thead className="sticky top-0 bg-[#121418] border-b border-[#232730] text-[11px] uppercase tracking-wider text-[#7e8796]">
+              <thead className="sticky top-0 surface-sidebar border-b border-pane text-[11px] uppercase tracking-wider text-[#8896ad]">
                 <tr>
                   <th className="py-1.5 px-3">Target</th>
                   <th className="py-1.5 px-2">Events</th>
@@ -114,10 +117,10 @@ export function WebhooksView({ user, webhooks, busy, onCreate, onDelete, onTest 
         </div>
       </div>
 
-      <div className="lg:col-span-5 xl:col-span-4 bg-[#121418] p-4 overflow-y-auto">
+      <div className="lg:col-span-5 xl:col-span-4 surface-elevated p-4 overflow-y-auto">
         <form onSubmit={handleSubmit} className="space-y-3">
-          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#f3f4f6] border-b border-[#232730] pb-2">
-            <Plus className="h-4 w-4 text-accent" />
+          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#f3f4f6] border-b border-rose-500/35 pb-2">
+            <Plus className="h-4 w-4 text-rose-400" />
             Add Webhook Target
           </div>
 
@@ -170,7 +173,7 @@ export function WebhooksView({ user, webhooks, busy, onCreate, onDelete, onTest 
           <button
             type="submit"
             disabled={busy || !isAdmin || events.length === 0}
-            className="w-full rounded-md bg-accent disabled:opacity-50 py-2 text-[12.5px] font-medium text-white"
+            className="w-full rounded-md bg-rose-600 hover:bg-rose-500 disabled:opacity-50 py-2 text-[12.5px] font-medium text-white"
           >
             Save Webhook Target
           </button>

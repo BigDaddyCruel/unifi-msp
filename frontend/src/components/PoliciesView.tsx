@@ -111,13 +111,16 @@ export function PoliciesView({
   return (
     <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
       {/* Left Pane: Profiles + Client Assignments */}
-      <div className="lg:col-span-3 border-r border-[#232730] bg-[#121418] flex flex-col min-h-0 overflow-y-auto">
-        <div className="px-3 py-2 border-b border-[#232730] bg-[#14161a] flex items-center justify-between">
-          <span className="text-[11px] font-mono uppercase text-[#8b93a0]">Policy Profiles</span>
+      <div className="lg:col-span-3 border-r-2 border-pane surface-sidebar flex flex-col min-h-0 overflow-y-auto">
+        <div className="px-3 py-2 border-b border-violet-500/35 bg-gradient-to-r from-violet-500/12 via-[#181f2e] to-[#181f2e] flex items-center justify-between">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase text-violet-200 font-semibold">
+            <span className="h-1.5 w-1.5 rounded-full bg-violet-400" />
+            Policy Profiles
+          </span>
           {isAdmin && (
             <button
               onClick={() => setShowNewForm((v) => !v)}
-              className="inline-flex items-center gap-1 text-[11.5px] text-accent hover:underline"
+              className="inline-flex items-center gap-1 text-[11.5px] text-violet-300 hover:underline"
             >
               <Plus className="h-3.5 w-3.5" />
               New
@@ -156,10 +159,10 @@ export function PoliciesView({
             <button
               key={p.id}
               onClick={() => setSelectedId(p.id)}
-              className={`w-full text-left px-3 py-2 border-l-2 ${
+              className={`w-full text-left px-3 py-2 border-l-[3px] transition-colors ${
                 selected?.id === p.id
-                  ? "bg-accent-soft border-l-[var(--accent)] text-[#f3f4f6]"
-                  : "border-l-transparent hover:bg-[#191c22] text-[#d1d5db]"
+                  ? "bg-violet-500/18 border-l-violet-400 text-violet-100"
+                  : "border-l-transparent hover:bg-[#171f30] text-[#cbd5e1]"
               }`}
             >
               <div className="flex items-center justify-between gap-2">
@@ -178,8 +181,8 @@ export function PoliciesView({
         </div>
 
         {/* Client Policy Assignment */}
-        <div className="mt-4 border-t border-[#232730]">
-          <div className="px-3 py-2 border-b border-[#232730] bg-[#14161a] text-[11px] font-mono uppercase text-[#8b93a0]">
+        <div className="mt-4 border-t-2 border-pane">
+          <div className="px-3 py-2 border-b border-pane surface-header text-[11px] font-mono uppercase text-[#cbd5e1]">
             Client Assignments ({clients.length})
           </div>
           <div className="divide-y divide-[#1b1e24]">
@@ -209,18 +212,21 @@ export function PoliciesView({
       </div>
 
       {/* Right Pane: Thresholds + Rule Enable/Disable Matrix */}
-      <div className="lg:col-span-9 bg-[#0d0e11] flex flex-col min-h-0 overflow-hidden">
+      <div className="lg:col-span-9 surface-canvas flex flex-col min-h-0 overflow-hidden">
         {selected && (
           <form onSubmit={handleSave} className="flex-1 flex flex-col min-h-0">
-            <div className="px-4 py-2 border-b border-[#232730] bg-[#14161a] flex items-center justify-between gap-3">
+            <div className="px-4 py-2 border-b border-violet-500/35 bg-gradient-to-r from-violet-500/12 via-[#181f2e] to-[#181f2e] flex items-center justify-between gap-3">
               <div>
-                <div className="text-[13px] font-semibold text-[#f3f4f6]">{selected.name}</div>
-                <div className="text-[11.5px] text-[#8b93a0]">{selected.description || "Custom policy baseline"}</div>
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-[#f3f4f6]">
+                  <span className="h-2 w-2 rounded-full bg-violet-400" />
+                  <span>{selected.name}</span>
+                </div>
+                <div className="text-[11.5px] text-[#94a0b4]">{selected.description || "Custom policy baseline"}</div>
               </div>
               <button
                 type="submit"
                 disabled={busy || !isAdmin}
-                className="inline-flex items-center gap-1.5 rounded-md bg-accent disabled:opacity-50 px-3 py-1.5 text-[12px] font-medium text-white"
+                className="inline-flex items-center gap-1.5 rounded-md bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-3 py-1.5 text-[12px] font-medium text-white"
               >
                 <Save className="h-3.5 w-3.5" />
                 Save &amp; Re-Score Sites

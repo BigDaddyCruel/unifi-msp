@@ -105,6 +105,71 @@ interface Props {
   onDeleteWaiver: (waiverId: number) => Promise<void>;
 }
 
+const SUBTAB_STYLES: Record<
+  SiteSubTab,
+  { dot: string; active: string; groupStart?: boolean }
+> = {
+  findings: {
+    dot: "bg-red-400",
+    active: "bg-red-500/18 text-red-200 border-red-400/55",
+  },
+  drift: {
+    dot: "bg-violet-400",
+    active: "bg-violet-500/18 text-violet-200 border-violet-400/55",
+  },
+  waivers: {
+    dot: "bg-slate-400",
+    active: "bg-slate-500/20 text-slate-100 border-slate-400/55",
+  },
+  telemetry: {
+    dot: "bg-cyan-400",
+    active: "bg-cyan-500/18 text-cyan-200 border-cyan-400/55",
+    groupStart: true,
+  },
+  wifi: {
+    dot: "bg-sky-400",
+    active: "bg-sky-500/18 text-sky-200 border-sky-400/55",
+  },
+  clients: {
+    dot: "bg-emerald-400",
+    active: "bg-emerald-500/18 text-emerald-200 border-emerald-400/55",
+  },
+  topology: {
+    dot: "bg-blue-400",
+    active: "bg-blue-500/18 text-blue-200 border-blue-400/55",
+    groupStart: true,
+  },
+  devices: {
+    dot: "bg-indigo-400",
+    active: "bg-indigo-500/18 text-indigo-200 border-indigo-400/55",
+  },
+  ports: {
+    dot: "bg-teal-400",
+    active: "bg-teal-500/18 text-teal-200 border-teal-400/55",
+  },
+  networks: {
+    dot: "bg-blue-400",
+    active: "bg-blue-500/18 text-blue-200 border-blue-400/55",
+  },
+  wlans: {
+    dot: "bg-sky-400",
+    active: "bg-sky-500/18 text-sky-200 border-sky-400/55",
+  },
+  firewall: {
+    dot: "bg-rose-400",
+    active: "bg-rose-500/18 text-rose-200 border-rose-400/55",
+  },
+  infra: {
+    dot: "bg-amber-400",
+    active: "bg-amber-500/18 text-amber-200 border-amber-400/55",
+  },
+  protect: {
+    dot: "bg-lime-400",
+    active: "bg-lime-500/18 text-lime-200 border-lime-400/55",
+    groupStart: true,
+  },
+};
+
 const SEV_ORDER: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
 
 function sevDotClass(sev: string): string {
@@ -429,31 +494,40 @@ export function FleetWorkbench({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSiteId]);
 
-  // Load Wi-Fi Optimizer and Clients/Roam History whenever selected site or detail refreshes
-  useEffect(() => {
-    const siteId = siteDetail?.site.id ?? selectedSiteId;
-    if (!siteId) {
-      setWifiOptimizer(null);
-      setSiteClients(null);
-      setSiteTelemetry(null);
-      setSiteTimeline(null);
-      setWifiError(null);
-      setClientsError(null);
-      setTelemetryError(null);
-      return;
-    }
+  const activeSiteId = siteDetail?.site.id ?? selectedSiteId;
+  const activeSiteCacheKey = activeSiteId ? `${activeSiteId}:${siteDetail?.site.last_audited_at ?? ""}` : "";
+  const [loadedWifiKey, setLoadedWifiKey] = useState("");
+  const [loadedClientsKey, setLoadedClientsKey] = useState("");
+  const [loadedTelemetryKey, setLoadedTelemetryKey] = useState("");
+  const [loadedTimelineKey, setLoadedTimelineKey] = useState("");
 
-    const controller = new AbortController();
-    setWifiLoading(true);
-    setClientsLoading(true);
-    setTelemetryLoading(true);
+  // Clear cached sub-tab responses when switching sites or after a fresh audit
+  useEffect(() => {
+    setWifiOptimizer(null);
+    setSiteClients(null);
+    setSiteTelemetry(null);
+    setSiteTimeline(null);
     setWifiError(null);
     setClientsError(null);
     setTelemetryError(null);
+    setLoadedWifiKey("");
+    setLoadedClientsKey("");
+    setLoadedTelemetryKey("");
+    setLoadedTimelineKey("");
+  }, [activeSiteCacheKey]);
 
-    fetchSiteWifiOptimizer(siteId, controller.signal)
+  // Lazy-load Wi-Fi Optimizer only when Wi-Fi sub-tab is active
+  useEffect(() => {
+    if (!activeSiteId || subTab !== "wifi" || loadedWifiKey === activeSiteCacheKey) return;
+    const controller = new AbortController();
+    setWifiLoading(true);
+    setWifiError(null);
+    fetchSiteWifiOptimizer(activeSiteId, controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted) setWifiOptimizer(res);
+        if (!controller.signal.aborted) {
+          setWifiOptimizer(res);
+          setLoadedWifiKey(activeSiteCacheKey);
+        }
       })
       .catch((err) => {
         if (!controller.signal.aborted) {
@@ -463,10 +537,21 @@ export function FleetWorkbench({
       .finally(() => {
         if (!controller.signal.aborted) setWifiLoading(false);
       });
+    return () => controller.abort();
+  }, [activeSiteId, activeSiteCacheKey, subTab, loadedWifiKey]);
 
-    fetchSiteClients(siteId, controller.signal)
+  // Lazy-load Clients & Roam History only when Clients sub-tab is active
+  useEffect(() => {
+    if (!activeSiteId || subTab !== "clients" || loadedClientsKey === activeSiteCacheKey) return;
+    const controller = new AbortController();
+    setClientsLoading(true);
+    setClientsError(null);
+    fetchSiteClients(activeSiteId, controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted) setSiteClients(res);
+        if (!controller.signal.aborted) {
+          setSiteClients(res);
+          setLoadedClientsKey(activeSiteCacheKey);
+        }
       })
       .catch((err) => {
         if (!controller.signal.aborted) {
@@ -476,10 +561,21 @@ export function FleetWorkbench({
       .finally(() => {
         if (!controller.signal.aborted) setClientsLoading(false);
       });
+    return () => controller.abort();
+  }, [activeSiteId, activeSiteCacheKey, subTab, loadedClientsKey]);
 
-    fetchSiteTelemetry(siteId, controller.signal)
+  // Lazy-load Telemetry only when Telemetry sub-tab is active
+  useEffect(() => {
+    if (!activeSiteId || subTab !== "telemetry" || loadedTelemetryKey === activeSiteCacheKey) return;
+    const controller = new AbortController();
+    setTelemetryLoading(true);
+    setTelemetryError(null);
+    fetchSiteTelemetry(activeSiteId, controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted) setSiteTelemetry(res);
+        if (!controller.signal.aborted) {
+          setSiteTelemetry(res);
+          setLoadedTelemetryKey(activeSiteCacheKey);
+        }
       })
       .catch((err) => {
         if (!controller.signal.aborted) {
@@ -489,17 +585,25 @@ export function FleetWorkbench({
       .finally(() => {
         if (!controller.signal.aborted) setTelemetryLoading(false);
       });
+    return () => controller.abort();
+  }, [activeSiteId, activeSiteCacheKey, subTab, loadedTelemetryKey]);
 
-    fetchSiteTimeline(siteId, controller.signal)
+  // Lazy-load full Drift Timeline only when Drift sub-tab is active
+  useEffect(() => {
+    if (!activeSiteId || subTab !== "drift" || loadedTimelineKey === activeSiteCacheKey) return;
+    const controller = new AbortController();
+    fetchSiteTimeline(activeSiteId, controller.signal)
       .then((res) => {
-        if (!controller.signal.aborted) setSiteTimeline(res);
+        if (!controller.signal.aborted) {
+          setSiteTimeline(res);
+          setLoadedTimelineKey(activeSiteCacheKey);
+        }
       })
       .catch(() => {
         if (!controller.signal.aborted) setSiteTimeline(null);
       });
-
     return () => controller.abort();
-  }, [selectedSiteId, siteDetail]);
+  }, [activeSiteId, activeSiteCacheKey, subTab, loadedTimelineKey]);
 
   function selectInspectorItem(item: InspectorItem) {
     setInspected(item);
@@ -551,10 +655,10 @@ export function FleetWorkbench({
           onSelectSite(s.id);
           setSubTab("findings");
         }}
-        className={`w-full text-left border-l-2 py-1.5 px-2.5 border-b border-b-[#1b1e24] ${
+        className={`w-full text-left border-l-[3px] py-1.5 px-2.5 border-b border-b-[#1a2130] transition-colors ${
           active
-            ? "bg-accent-soft border-l-[var(--accent)] text-[#f3f4f6]"
-            : "border-l-transparent hover:bg-[#191c22] text-[#d1d5db]"
+            ? "bg-blue-500/18 border-l-blue-400 text-[#f8fafc]"
+            : "border-l-transparent hover:bg-[#171f30] text-[#cbd5e1]"
         }`}
       >
         <div className="flex items-center justify-between gap-2">
@@ -599,11 +703,11 @@ export function FleetWorkbench({
       <aside
         className={
           isBottomInspector
-            ? "h-[232px] shrink-0 border-t border-[#232730] bg-[#121418] flex flex-col min-h-0"
-            : "w-[370px] xl:w-[410px] shrink-0 border-l border-[#232730] bg-[#121418] flex flex-col min-h-0"
+            ? "h-[240px] shrink-0 border-t-2 border-t-[#3b4b6b] surface-elevated flex flex-col min-h-0"
+            : "w-[380px] xl:w-[420px] shrink-0 border-l-2 border-l-[#3b4b6b] surface-elevated flex flex-col min-h-0"
         }
       >
-        <div className="px-3 py-1.5 border-b border-[#232730] bg-[#14161a] flex items-center justify-between gap-2 shrink-0">
+        <div className="px-3 py-1.5 border-b border-pane bg-[#222c42] flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0 font-mono text-[11px]">
             <span className="uppercase tracking-wider text-[#8b93a0]">
               {inspected.kind === "wifi_rec"
@@ -1025,15 +1129,15 @@ export function FleetWorkbench({
     <div className="flex-1 flex min-h-0 overflow-hidden">
       {/* Compact Collapsible Client/Site Sidebar */}
       {prefs.showSitePane && (
-        <aside className="w-[224px] shrink-0 border-r border-[#232730] bg-[#121418] flex flex-col min-h-0">
-          <div className="p-2 border-b border-[#232730] flex items-center gap-1.5">
+        <aside className="w-[232px] shrink-0 border-r-2 border-pane surface-sidebar flex flex-col min-h-0">
+          <div className="p-2 border-b border-pane bg-[#131926] flex items-center gap-1.5">
             <div className="relative flex-1">
-              <Search className="h-3.5 w-3.5 text-[#6b7280] absolute left-2 top-1/2 -translate-y-1/2" />
+              <Search className="h-3.5 w-3.5 text-[#758298] absolute left-2 top-1/2 -translate-y-1/2" />
               <input
                 value={siteFilter}
                 onChange={(e) => setSiteFilter(e.target.value)}
                 placeholder="Filter sites..."
-                className="w-full rounded-md border border-[#2a2f38] bg-[#0d0e11] pl-7 pr-2 py-1 text-[12px] text-[#e4e7ec] placeholder-[#6b7280] focus-accent"
+                className="w-full rounded-md border border-pane surface-well pl-7 pr-2 py-1 text-[12px] text-[#e4e7ec] placeholder-[#6f7c91] focus-accent"
               />
             </div>
             <button
@@ -1041,15 +1145,15 @@ export function FleetWorkbench({
               title={prefs.groupSitesByClient ? "Grouped by Client (click for Score Sort)" : "Sorted by Lowest Score (click to Group by Client)"}
               className={`p-1.5 rounded-md border text-[#9ca3af] hover:text-white ${
                 prefs.groupSitesByClient
-                  ? "border-accent bg-accent-soft text-accent"
-                  : "border-[#2a2f38] bg-[#171a20]"
+                  ? "border-blue-400/50 bg-blue-500/18 text-blue-300"
+                  : "border-pane surface-well"
               }`}
             >
               {prefs.groupSitesByClient ? <FolderTree className="h-3.5 w-3.5" /> : <Layers className="h-3.5 w-3.5" />}
             </button>
           </div>
 
-          <div className="px-2.5 py-1 text-[10.5px] font-mono text-[#7e8796] border-b border-[#1d2028] flex justify-between">
+          <div className="px-2.5 py-1 text-[10.5px] font-mono text-[#8896ad] bg-[#101622] border-b border-pane flex justify-between">
             <span>{prefs.groupSitesByClient ? "CLIENTS / SITES" : "SITES (WORST FIRST)"}</span>
             <span>{filteredSites.length}</span>
           </div>
@@ -1058,9 +1162,9 @@ export function FleetWorkbench({
             {prefs.groupSitesByClient
               ? groupedSites.map(([clientName, sites]) => (
                   <div key={clientName}>
-                    <div className="px-2.5 py-1 bg-[#16191f] border-b border-[#20242c] text-[11px] font-semibold text-[#9ca3af] flex items-center justify-between">
+                    <div className="px-2.5 py-1 bg-[#182133] border-y border-[#27334a] text-[11px] font-semibold text-[#cbd5e1] flex items-center justify-between">
                       <span className="truncate">{clientName}</span>
-                      <span className="font-mono text-[10px] text-[#6b7280]">{sites.length}</span>
+                      <span className="font-mono text-[10px] text-[#8896ad]">{sites.length}</span>
                     </div>
                     {sites.map(renderSiteRow)}
                   </div>
@@ -1072,13 +1176,13 @@ export function FleetWorkbench({
 
       {/* Main Content Area (Full Width + Bottom or Right Inspector) */}
       <div className={`flex-1 min-w-0 flex min-h-0 overflow-hidden ${isBottomInspector ? "flex-col" : "flex-row"}`}>
-        <section className="flex-1 min-w-0 flex flex-col bg-[#0d0e11] min-h-0">
+        <section className="flex-1 min-w-0 flex flex-col surface-canvas min-h-0">
           {siteDetail ? (
             <>
               {/* Clean Single-Line Site Header */}
-              <div className="px-3 py-2 border-b border-[#232730] bg-[#14161a] flex items-center justify-between gap-3 shrink-0">
+              <div className="px-3 py-2 border-b border-pane surface-header flex items-center justify-between gap-3 shrink-0">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="font-mono text-[15px] font-bold leading-none px-2 py-1 rounded-md border border-[#2a2f38] bg-[#0d0e11] flex items-baseline gap-1 shrink-0">
+                  <div className="font-mono text-[15px] font-bold leading-none px-2 py-1 rounded-md border border-pane surface-well flex items-baseline gap-1 shrink-0">
                     <span className={gradeTextClass(siteDetail.site.latest_grade)}>
                       {siteDetail.site.latest_grade ?? "-"}
                     </span>
@@ -1137,13 +1241,14 @@ export function FleetWorkbench({
                 </div>
               </div>
 
-              {/* Sub-Tab Bar (Full Width, Scannable Horizontal Scroll, Never Clipped) */}
-              <div className="px-2 py-1.5 border-b border-[#232730] bg-[#121418] flex items-center justify-between gap-2 shrink-0">
-                <div className="flex items-center gap-0.5 overflow-x-auto min-w-0">
+              {/* Sub-Tab Bar (Grouped with Color-Coded Domain Dots & Dividers) */}
+              <div className="px-2 py-1.5 border-b border-pane bg-[#141a26] flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1 overflow-x-auto min-w-0">
                   {(
                     [
                       { id: "findings", label: "Findings", count: siteDetail.findings.length },
                       { id: "drift", label: "Drift", count: timelineDiffs.length },
+                      { id: "waivers", label: "Waivers", count: siteDetail.waivers.length },
                       {
                         id: "telemetry",
                         label: "Telemetry",
@@ -1183,33 +1288,39 @@ export function FleetWorkbench({
                           protectCameras.some((c) => (c.state || "").toUpperCase() !== "CONNECTED") ||
                           Boolean(protectNvr?.is_recording_disabled),
                       },
-                      { id: "waivers", label: "Waivers", count: siteDetail.waivers.length },
                     ] as Array<{ id: SiteSubTab; label: string; count?: number; warn?: boolean }>
-                  ).map((t) => (
-                    <button
-                      key={t.id}
-                      onClick={() => {
-                        setSubTab(t.id);
-                        if (t.id !== "findings") setInspected(null);
-                      }}
-                      className={`shrink-0 px-2 py-1 rounded-md text-[11.5px] font-medium whitespace-nowrap inline-flex items-center gap-1 ${
-                        subTab === t.id
-                          ? "bg-accent-soft text-accent border border-accent"
-                          : "text-[#9ca3af] hover:text-[#e4e7ec] hover:bg-[#1a1d24] border border-transparent"
-                      }`}
-                    >
-                      <span>{t.label}</span>
-                      {t.count !== undefined && (
-                        <span
-                          className={`font-mono text-[10.5px] ${
-                            t.warn ? "text-amber-300 font-semibold" : "opacity-75"
+                  ).map((t) => {
+                    const style = SUBTAB_STYLES[t.id];
+                    const isActive = subTab === t.id;
+                    return (
+                      <div key={t.id} className="inline-flex items-center shrink-0">
+                        {style.groupStart && <span className="h-4 w-px bg-[#2f3a52] mx-1" />}
+                        <button
+                          onClick={() => {
+                            setSubTab(t.id);
+                            if (t.id !== "findings") setInspected(null);
+                          }}
+                          className={`shrink-0 px-2 py-1 rounded-md text-[11.5px] font-medium whitespace-nowrap inline-flex items-center gap-1.5 border transition-colors ${
+                            isActive
+                              ? style.active
+                              : "text-[#94a0b4] hover:text-[#f1f5f9] hover:bg-[#1e2638] border-transparent"
                           }`}
                         >
-                          {t.count}
-                        </span>
-                      )}
-                    </button>
-                  ))}
+                          <span className={`h-1.5 w-1.5 rounded-full ${style.dot} ${isActive ? "opacity-100" : "opacity-55"}`} />
+                          <span>{t.label}</span>
+                          {t.count !== undefined && (
+                            <span
+                              className={`font-mono text-[10.5px] ${
+                                t.warn ? "text-amber-300 font-semibold" : "opacity-75"
+                              }`}
+                            >
+                              {t.count}
+                            </span>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 

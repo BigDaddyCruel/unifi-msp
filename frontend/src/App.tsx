@@ -87,6 +87,80 @@ import type {
 
 type Tab = "fleet" | "connectors" | "policies" | "webhooks" | "templates" | "firmware";
 
+interface TabTheme {
+  label: string;
+  short: string;
+  dot: string;
+  iconActive: string;
+  iconIdle: string;
+  railActive: string;
+  badge: string;
+  headerBorder: string;
+}
+
+const TAB_THEMES: Record<Tab, TabTheme> = {
+  fleet: {
+    label: "Fleet Posture",
+    short: "FLEET",
+    dot: "bg-blue-400",
+    iconActive: "text-blue-400",
+    iconIdle: "text-blue-400/55 group-hover:text-blue-300",
+    railActive: "border-l-blue-400 bg-blue-500/15 text-blue-100 font-semibold",
+    badge: "border-blue-500/45 bg-blue-500/15 text-blue-300",
+    headerBorder: "border-b-blue-500/45",
+  },
+  connectors: {
+    label: "Connectors",
+    short: "CONNECTORS",
+    dot: "bg-emerald-400",
+    iconActive: "text-emerald-400",
+    iconIdle: "text-emerald-400/55 group-hover:text-emerald-300",
+    railActive: "border-l-emerald-400 bg-emerald-500/15 text-emerald-100 font-semibold",
+    badge: "border-emerald-500/45 bg-emerald-500/15 text-emerald-300",
+    headerBorder: "border-b-emerald-500/45",
+  },
+  policies: {
+    label: "Policies",
+    short: "POLICIES",
+    dot: "bg-violet-400",
+    iconActive: "text-violet-400",
+    iconIdle: "text-violet-400/55 group-hover:text-violet-300",
+    railActive: "border-l-violet-400 bg-violet-500/15 text-violet-100 font-semibold",
+    badge: "border-violet-500/45 bg-violet-500/15 text-violet-300",
+    headerBorder: "border-b-violet-500/45",
+  },
+  webhooks: {
+    label: "Webhooks",
+    short: "WEBHOOKS",
+    dot: "bg-rose-400",
+    iconActive: "text-rose-400",
+    iconIdle: "text-rose-400/55 group-hover:text-rose-300",
+    railActive: "border-l-rose-400 bg-rose-500/15 text-rose-100 font-semibold",
+    badge: "border-rose-500/45 bg-rose-500/15 text-rose-300",
+    headerBorder: "border-b-rose-500/45",
+  },
+  templates: {
+    label: "Templates",
+    short: "TEMPLATES",
+    dot: "bg-cyan-400",
+    iconActive: "text-cyan-400",
+    iconIdle: "text-cyan-400/55 group-hover:text-cyan-300",
+    railActive: "border-l-cyan-400 bg-cyan-500/15 text-cyan-100 font-semibold",
+    badge: "border-cyan-500/45 bg-cyan-500/15 text-cyan-300",
+    headerBorder: "border-b-cyan-500/45",
+  },
+  firmware: {
+    label: "Firmware",
+    short: "FIRMWARE",
+    dot: "bg-amber-400",
+    iconActive: "text-amber-400",
+    iconIdle: "text-amber-400/55 group-hover:text-amber-300",
+    railActive: "border-l-amber-400 bg-amber-500/15 text-amber-100 font-semibold",
+    badge: "border-amber-500/45 bg-amber-500/15 text-amber-300",
+    headerBorder: "border-b-amber-500/45",
+  },
+};
+
 export default function App() {
   const { prefs, updatePref, resetPrefs } = usePrefs();
 
@@ -110,15 +184,23 @@ export default function App() {
   const [changeJobs, setChangeJobs] = useState<ChangeJob[]>([]);
   const [firmwareMatrix, setFirmwareMatrix] = useState<FirmwareMatrix | null>(null);
   const [firmwarePlans, setFirmwarePlans] = useState<FirmwareRolloutPlan[]>([]);
+  const [firmwareStale, setFirmwareStale] = useState(true);
 
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [prefsOpen, setPrefsOpen] = useState(false);
 
+  const refreshFirmware = useCallback(async () => {
+    const [fwMat, fwPlans] = await Promise.all([fetchFirmwareMatrix(), fetchFirmwarePlans()]);
+    setFirmwareMatrix(fwMat);
+    setFirmwarePlans(fwPlans);
+    setFirmwareStale(false);
+  }, []);
+
   const refreshAll = useCallback(
     async (keepSiteId?: number | null, currentRole?: string) => {
-      const [f, c, p, cl, r, tpls, jobs, fwMat, fwPlans] = await Promise.all([
+      const [f, c, p, cl, r, tpls, jobs] = await Promise.all([
         fetchFleetSummary(),
         fetchConnectors(),
         fetchPolicies(),
@@ -126,8 +208,6 @@ export default function App() {
         fetchRules(),
         fetchTemplates(),
         fetchChangeJobs(),
-        fetchFirmwareMatrix(),
-        fetchFirmwarePlans(),
       ]);
       setFleet(f);
       setConnectors(c);
@@ -136,8 +216,12 @@ export default function App() {
       setRules(r);
       setTemplates(tpls);
       setChangeJobs(jobs);
-      setFirmwareMatrix(fwMat);
-      setFirmwarePlans(fwPlans);
+
+      if (tab === "firmware") {
+        await refreshFirmware();
+      } else {
+        setFirmwareStale(true);
+      }
 
       try {
         const rawStatuses = await fetchConnectorSyncStatuses();
@@ -172,7 +256,22 @@ export default function App() {
         setSiteDetail(null);
       }
     },
-    [selectedSiteId, user?.role]
+    [refreshFirmware, selectedSiteId, tab, user?.role]
+  );
+
+  // Lazy-load Firmware Matrix & Rollout Plans only when the user opens the Firmware tab
+  useEffect(() => {
+    if (!user || tab !== "firmware" || !firmwareStale) return;
+    refreshFirmware().catch(() => {});
+  }, [user, tab, firmwareStale, refreshFirmware]);
+
+  const primaryConnector = useMemo(
+    () =>
+      connectors.find((c) => c.enabled && c.provider_type !== "demo") ??
+      connectors.find((c) => c.enabled) ??
+      connectors[0] ??
+      null,
+    [connectors]
   );
 
   const hasRunningSync = useMemo(
@@ -198,11 +297,12 @@ export default function App() {
         }
         const prev = prevSyncStatusesRef.current;
         let finishedMsg: string | null = null;
-        let shouldRefresh = false;
+        let shouldFullRefresh = false;
+        let shouldLightFleetRefresh = false;
         for (const [idStr, st] of Object.entries(next)) {
           const prevSt = prev[Number(idStr)];
           if (prevSt?.status === "running" && st.status !== "running") {
-            shouldRefresh = true;
+            shouldFullRefresh = true;
             if (st.status === "completed") {
               finishedMsg = st.message || "Sync complete.";
             } else if (st.status === "failed") {
@@ -211,13 +311,16 @@ export default function App() {
               finishedMsg = "Sync cancelled.";
             }
           } else if (st.status === "running" && st.sites_saved > (prevSt?.sites_saved ?? 0)) {
-            shouldRefresh = true;
+            shouldLightFleetRefresh = true;
           }
         }
         prevSyncStatusesRef.current = next;
         setSyncStatuses(next);
-        if (shouldRefresh) {
+        if (shouldFullRefresh) {
           await refreshAll(selectedSiteId);
+        } else if (shouldLightFleetRefresh) {
+          const f = await fetchFleetSummary();
+          if (!cancelled) setFleet(f);
         }
         if (finishedMsg) {
           setStatusMsg(finishedMsg);
@@ -391,12 +494,14 @@ export default function App() {
       },
     ];
 
-    if (connectors[0]) {
+    for (const c of connectors) {
+      if (!c.enabled) continue;
       list.push({
-        id: "sync-primary",
+        id: `sync-conn-${c.id}`,
         group: "Action",
-        label: `Sync & Audit: ${connectors[0].name}`,
-        run: () => handleStartSync(connectors[0].id),
+        label: `Sync & Audit: ${c.name}`,
+        hint: c.provider_type === "demo" ? "Demo" : "UniFi",
+        run: () => handleStartSync(c.id),
       });
     }
 
@@ -483,15 +588,18 @@ export default function App() {
   }
 
   const critHigh = (fleet?.severity_totals.critical || 0) + (fleet?.severity_totals.high || 0);
+  const activeTabTheme = TAB_THEMES[tab];
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#0d0e11] text-[#e4e7ec] overflow-hidden select-none">
-      {/* Compact Top Workbench Bar (38px) */}
-      <header className="h-[38px] shrink-0 border-b border-[#232730] bg-[#14161a] px-2.5 flex items-center justify-between gap-3">
+    <div className="h-screen w-screen flex flex-col surface-canvas text-[#e4e7ec] overflow-hidden select-none">
+      {/* Compact Top Workbench Bar (40px) with active interface accent line */}
+      <header
+        className={`h-[40px] shrink-0 border-b-2 ${activeTabTheme.headerBorder} surface-header px-2.5 flex items-center justify-between gap-3`}
+      >
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             onClick={() => updatePref("showSitePane", !prefs.showSitePane)}
-            className={`p-1 rounded-md text-[#8b93a0] hover:text-white hover:bg-[#1e222a] ${
+            className={`p-1 rounded-md text-[#9aa5b8] hover:text-white hover:bg-[#242e44] ${
               tab !== "fleet" ? "opacity-40 pointer-events-none" : ""
             }`}
             title="Toggle Site Folder Pane (Ctrl+B)"
@@ -503,8 +611,15 @@ export default function App() {
             <span className="font-semibold text-[13px] text-[#f3f4f6]">NetPosture</span>
           </div>
 
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-semibold tracking-wide ${activeTabTheme.badge}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${activeTabTheme.dot}`} />
+            {activeTabTheme.short}
+          </span>
+
           {fleet && (
-            <div className="hidden md:flex items-center gap-3 pl-3 ml-1 border-l border-[#232730] font-mono text-[11.5px] text-[#8b93a0]">
+            <div className="hidden md:flex items-center gap-3 pl-3 ml-1 border-l border-pane font-mono text-[11.5px] text-[#94a0b4]">
               <span>
                 AVG <strong className="text-[#f3f4f6]">{fleet.average_score}</strong>
               </span>
@@ -527,19 +642,19 @@ export default function App() {
         <div className="flex items-center gap-1.5">
           <button
             onClick={() => setPaletteOpen(true)}
-            className="hidden sm:flex items-center gap-2 rounded-md border border-[#2a2f38] bg-[#0d0e11] hover:bg-[#181b21] px-2.5 py-1 text-[11.5px] text-[#8b93a0]"
+            className="hidden sm:flex items-center gap-2 rounded-md border border-pane surface-well hover:bg-[#161c29] px-2.5 py-1 text-[11.5px] text-[#9aa5b8]"
           >
             <Command className="h-3 w-3" />
             <span>Jump / Command...</span>
-            <kbd className="font-mono text-[10px] text-[#6b7280]">Ctrl+K</kbd>
+            <kbd className="font-mono text-[10px] text-[#758298]">Ctrl+K</kbd>
           </button>
 
-          {connectors[0] && (user.role === "admin" || user.role === "tech") && (
+          {primaryConnector && (user.role === "admin" || user.role === "tech") && (
             <button
               disabled={busy || hasRunningSync}
-              onClick={() => handleStartSync(connectors[0].id)}
+              onClick={() => handleStartSync(primaryConnector.id)}
               className="flex items-center gap-1.5 rounded-md bg-accent disabled:opacity-60 px-2.5 py-1 text-[11.5px] font-medium text-white"
-              title={runningSync ? runningSync.message : `Sync ${connectors[0].name}`}
+              title={runningSync ? runningSync.message : `Sync ${primaryConnector.name}`}
             >
               <RefreshCw className={`h-3 w-3 ${hasRunningSync ? "animate-spin" : ""}`} />
               {runningSync
@@ -588,11 +703,11 @@ export default function App() {
 
       {/* Main Workbench Body: Activity Rail + Active View */}
       <div className="flex-1 flex min-h-0 overflow-hidden select-text">
-        {/* Left VS Code Activity Rail */}
+        {/* Left VS Code Activity Rail — deepest chrome surface with per-interface color coding */}
         <nav
           className={`${
-            prefs.showNavLabels ? "w-[152px]" : "w-[44px]"
-          } shrink-0 border-r border-[#232730] bg-[#101216] py-1.5 flex flex-col items-stretch gap-0.5`}
+            prefs.showNavLabels ? "w-[156px]" : "w-[46px]"
+          } shrink-0 border-r-2 border-pane surface-rail py-2 flex flex-col items-stretch gap-1`}
         >
           {(
             [
@@ -605,18 +720,19 @@ export default function App() {
             ] as const
           ).map(([id, label, Icon, keyHint]) => {
             const active = tab === id;
+            const theme = TAB_THEMES[id];
             return (
               <button
                 key={id}
                 onClick={() => setTab(id)}
                 title={`${label} (${keyHint})`}
-                className={`relative flex items-center gap-2.5 px-3 py-2 border-l-2 text-[12px] ${
+                className={`group relative flex items-center gap-2.5 px-3 py-2 border-l-[3px] text-[12px] transition-colors ${
                   active
-                    ? "border-l-[var(--accent)] bg-[#191d24] text-[#f3f4f6] font-medium"
-                    : "border-l-transparent text-[#7e8796] hover:text-[#d1d5db] hover:bg-[#15181e]"
+                    ? theme.railActive
+                    : "border-l-transparent text-[#8894a8] hover:text-[#e4e7ec] hover:bg-[#131824]"
                 }`}
               >
-                <Icon className={`h-4 w-4 shrink-0 ${active ? "text-accent" : ""}`} />
+                <Icon className={`h-4 w-4 shrink-0 ${active ? theme.iconActive : theme.iconIdle}`} />
                 {prefs.showNavLabels && <span className="truncate">{label}</span>}
               </button>
             );
@@ -907,9 +1023,14 @@ export default function App() {
 
       {/* VS Code-style Bottom Status Bar (24px) */}
       {prefs.showStatusBar && (
-        <footer className="h-[24px] shrink-0 border-t border-[#232730] bg-[#101216] px-2.5 flex items-center justify-between font-mono text-[11px] text-[#7e8796]">
+        <footer className="h-[24px] shrink-0 border-t border-pane surface-rail px-2.5 flex items-center justify-between font-mono text-[11px] text-[#8894a8]">
           <div className="flex items-center gap-3">
-            <span className="text-accent">OFFICIAL API · v11</span>
+            <span className={`inline-flex items-center gap-1.5 font-semibold ${activeTabTheme.iconActive}`}>
+              <span className={`h-1.5 w-1.5 rounded-full ${activeTabTheme.dot}`} />
+              {activeTabTheme.short}
+            </span>
+            <span className="text-[#566175]">|</span>
+            <span className="text-[#94a0b4]">OFFICIAL API · v11</span>
             <span>{connectors.length} connector(s)</span>
             <span>{policies.length} policy profile(s)</span>
             <span>{templates.length} template(s)</span>

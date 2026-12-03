@@ -1133,3 +1133,88 @@ def test_unifi_site_manager_skips_offline_consoles_and_non_protect_probes(monkey
     assert not any("/proxy/protect/" in p for p in requested_paths)
     # Offline device must skip /statistics/latest
     assert not any(p.endswith("/devices/dev-off/statistics/latest") for p in requested_paths)
+
+
+def test_unifi_multisite_fallback_no_duplication_and_isp_pagination(monkeypatch):
+    def api_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        token = request.url.params.get("nextToken")
+        if path == "/v1/hosts":
+            return httpx.Response(
+                200,
+                json={"data": [{"id": "h-shared", "reportedState": {"name": "MSP Cloud Console", "state": "disconnected"}}]},
+            )
+        if path == "/v1/sites":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"siteId": "s-default", "hostId": "h-shared", "meta": {"name": "default", "desc": "Default"}},
+                        {"siteId": "s-branch-a", "hostId": "h-shared", "meta": {"name": "branch-a", "desc": "Branch A"}},
+                        {"siteId": "s-branch-b", "hostId": "h-shared", "meta": {"name": "branch-b", "desc": "Branch B"}},
+                    ]
+                },
+            )
+        if path == "/v1/devices":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "hostId": "h-shared",
+                            "devices": [
+                                {"id": "d1", "name": "Core Switch", "mac": "aa:bb:cc:00:11:22", "model": "USW-Pro-24"},
+                                {"id": "d2", "name": "Lobby AP", "mac": "aa:bb:cc:00:11:23", "model": "U6 Pro"},
+                            ],
+                        }
+                    ]
+                },
+            )
+        if path == "/ea/isp-metrics/5m":
+            if not token:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [{"hostId": "h-other", "periods": []}],
+                        "nextToken": "isp-p2",
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "hostId": "h-shared",
+                            "periods": [
+                                {"metricTime": "2026-03-01T00:00:00Z", "data": {"wan": {"avgLatency": 14.2, "packetLoss": 0.0}}}
+                            ],
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    real_async_client = httpx.AsyncClient
+
+    def patched_async_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(api_handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", patched_async_client)
+
+    provider = UniFiSiteManagerProvider(credentials={"api_key": "work-key"})
+
+    # 1. Full fetch: shared host cloud devices must only attach once (to 'default'), not 3x
+    snaps = asyncio.run(provider.fetch_snapshots())
+    assert len(snaps) == 3
+    by_site = {s.external_site_id: s for s in snaps}
+    assert len(by_site["s-default"].devices) == 2
+    assert len(by_site["s-branch-a"].devices) == 0
+    assert len(by_site["s-branch-b"].devices) == 0
+    # ISP metrics from page 2 must be ingested
+    assert len(by_site["s-default"].isp_metrics) == 1
+    assert by_site["s-default"].isp_metrics[0].avg_latency_ms == 14.2
+
+    # 2. Targeted fetch: only returns requested external_site_ids
+    targeted = asyncio.run(provider.fetch_snapshots(target_external_site_ids={"s-branch-a"}))
+    assert [s.external_site_id for s in targeted] == ["s-branch-a"]

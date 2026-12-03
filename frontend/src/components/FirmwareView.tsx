@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -131,6 +131,8 @@ export function FirmwareView({
   const [typeFilter, setTypeFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [modelFilter, setModelFilter] = useState<string>("all");
+  const [devicePage, setDevicePage] = useState<number>(1);
+  const DEVICE_PAGE_SIZE = 100;
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [confirmRestartKey, setConfirmRestartKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -190,6 +192,17 @@ export function FirmwareView({
       return true;
     });
   }, [matrix, search, siteFilter, typeFilter, modelFilter, statusFilter, driftModelSet]);
+
+  useEffect(() => {
+    setDevicePage(1);
+  }, [search, siteFilter, typeFilter, modelFilter, statusFilter, matrix]);
+
+  const totalDevicePages = Math.max(1, Math.ceil(filteredDevices.length / DEVICE_PAGE_SIZE));
+  const safeDevicePage = Math.min(devicePage, totalDevicePages);
+  const pagedDevices = useMemo(
+    () => filteredDevices.slice((safeDevicePage - 1) * DEVICE_PAGE_SIZE, safeDevicePage * DEVICE_PAGE_SIZE),
+    [filteredDevices, safeDevicePage]
+  );
 
   function copyText(key: string, value: string) {
     navigator.clipboard?.writeText(value).catch(() => {});
@@ -291,19 +304,19 @@ export function FirmwareView({
   const summary = matrix?.summary;
 
   return (
-    <div className="flex-1 min-w-0 flex flex-col bg-[#0d0e11] overflow-hidden">
+    <div className="flex-1 min-w-0 flex flex-col surface-canvas overflow-hidden">
       {/* Header Bar */}
-      <div className="shrink-0 border-b border-[#232730] bg-[#121418] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="shrink-0 border-b border-amber-500/35 bg-gradient-to-r from-amber-500/12 via-[#181f2e] to-[#181f2e] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5">
-          <Cpu className="h-4 w-4 text-accent" />
+          <Cpu className="h-4 w-4 text-amber-400" />
           <h1 className="text-[13px] font-semibold text-[#f3f4f6]">Firmware Rollout Matrix &amp; Orchestration</h1>
-          <span className="font-mono text-[11px] text-[#7e8796]">
+          <span className="font-mono text-[11px] text-amber-200/80">
             {summary ? `${summary.total_devices} devices · ${summary.total_models} models` : "Loading…"}
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex items-center rounded-md border border-[#282c34] bg-[#0f1115] p-0.5 text-[11.5px]">
+          <div className="flex items-center rounded-md border border-pane surface-well p-0.5 text-[11.5px]">
             {(
               [
                 ["matrix", `Model Matrix (${matrix?.models.length ?? 0})`],
@@ -314,10 +327,10 @@ export function FirmwareView({
               <button
                 key={id}
                 onClick={() => setSubTab(id)}
-                className={`px-2.5 py-1 rounded text-[11.5px] ${
+                className={`px-2.5 py-1 rounded text-[11.5px] transition-colors ${
                   subTab === id
-                    ? "bg-[#1d222b] text-[#f3f4f6] font-medium"
-                    : "text-[#8b93a0] hover:text-[#d1d5db]"
+                    ? "bg-amber-500/20 text-amber-200 border border-amber-400/45 font-medium"
+                    : "text-[#94a0b4] hover:text-[#e4e7ec] border border-transparent"
                 }`}
               >
                 {label}
@@ -338,7 +351,7 @@ export function FirmwareView({
                 setShowNewPlan(true);
                 setSubTab("plans");
               }}
-              className="flex items-center gap-1.5 rounded-md bg-accent px-2.5 py-1 text-[11.5px] font-medium text-white"
+              className="flex items-center gap-1.5 rounded-md bg-amber-600 hover:bg-amber-500 px-2.5 py-1 text-[11.5px] font-medium text-white"
             >
               <Plus className="h-3.5 w-3.5" />
               New Rollout Plan
@@ -765,7 +778,7 @@ export function FirmwareView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#1d2028]">
-                {filteredDevices.map((d: FirmwareDeviceRow) => {
+                {pagedDevices.map((d: FirmwareDeviceRow) => {
                   const key = `${d.site_id}:${d.device_id}`;
                   const badge = STATE_BADGE[d.compliance_state] ?? STATE_BADGE.current;
                   const targetDisplay = d.pinned_version || d.firmware_available_version;
@@ -877,6 +890,35 @@ export function FirmwareView({
               </tbody>
             </table>
           </div>
+          {totalDevicePages > 1 && (
+            <div className="shrink-0 border-t border-[#232730] bg-[#111318] px-3 py-1.5 flex items-center justify-between font-mono text-[11px] text-[#8b93a0]">
+              <span>
+                Showing {(safeDevicePage - 1) * DEVICE_PAGE_SIZE + 1}–
+                {Math.min(safeDevicePage * DEVICE_PAGE_SIZE, filteredDevices.length)} of {filteredDevices.length} devices
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeDevicePage <= 1}
+                  onClick={() => setDevicePage((p) => Math.max(1, p - 1))}
+                  className="rounded border border-[#2a2f38] bg-[#15181e] px-2 py-0.5 text-[#d1d5db] disabled:opacity-40"
+                >
+                  Prev
+                </button>
+                <span>
+                  Page {safeDevicePage} / {totalDevicePages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeDevicePage >= totalDevicePages}
+                  onClick={() => setDevicePage((p) => Math.min(totalDevicePages, p + 1))}
+                  className="rounded border border-[#2a2f38] bg-[#15181e] px-2 py-0.5 text-[#d1d5db] disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

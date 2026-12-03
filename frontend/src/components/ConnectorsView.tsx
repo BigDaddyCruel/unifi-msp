@@ -86,17 +86,20 @@ export function ConnectorsView({
   return (
     <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
       {/* Left: Configured Connectors Table */}
-      <div className="lg:col-span-7 xl:col-span-8 border-r border-[#232730] flex flex-col min-h-0 bg-[#0d0e11]">
-        <div className="px-3 py-2 border-b border-[#232730] bg-[#14161a] flex items-center justify-between">
-          <div className="text-[12.5px] font-semibold text-[#e4e7ec]">
-            UniFi Site Manager Connectors <span className="font-mono text-[#7e8796] ml-1">({connectors.length})</span>
+      <div className="lg:col-span-7 xl:col-span-8 border-r-2 border-pane flex flex-col min-h-0 surface-canvas">
+        <div className="px-3 py-2 border-b border-emerald-500/35 bg-gradient-to-r from-emerald-500/12 via-[#181f2e] to-[#181f2e] flex items-center justify-between">
+          <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[#f1f5f9]">
+            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+            <span>
+              UniFi Site Manager Connectors <span className="font-mono text-emerald-300/80 ml-1">({connectors.length})</span>
+            </span>
           </div>
-          <span className="text-[11px] font-mono text-[#7e8796]">Official api.ui.com · AES-256-GCM at rest</span>
+          <span className="text-[11px] font-mono text-[#94a0b4]">Official api.ui.com · AES-256-GCM at rest</span>
         </div>
 
         <div className="flex-1 overflow-auto">
           <table className="w-full text-left border-collapse">
-            <thead className="sticky top-0 bg-[#121418] border-b border-[#232730] text-[11px] uppercase tracking-wider text-[#7e8796]">
+            <thead className="sticky top-0 surface-sidebar border-b border-pane text-[11px] uppercase tracking-wider text-[#8896ad]">
               <tr>
                 <th className="py-1.5 px-3">Connector</th>
                 <th className="py-1.5 px-2">Provider</th>
@@ -222,10 +225,10 @@ export function ConnectorsView({
       </div>
 
       {/* Right: Add Connector Form */}
-      <div className="lg:col-span-5 xl:col-span-4 bg-[#121418] overflow-y-auto p-4">
+      <div className="lg:col-span-5 xl:col-span-4 surface-elevated overflow-y-auto p-4">
         <form onSubmit={handleSubmit} className="space-y-3">
-          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#f3f4f6] border-b border-[#232730] pb-2">
-            <Plus className="h-4 w-4 text-accent" />
+          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#f3f4f6] border-b border-emerald-500/35 pb-2">
+            <Plus className="h-4 w-4 text-emerald-400" />
             Add UniFi Site Manager Key
           </div>
 
@@ -275,7 +278,7 @@ export function ConnectorsView({
           <button
             type="submit"
             disabled={busy || !isAdmin}
-            className="w-full rounded-md bg-accent disabled:opacity-50 py-2 text-[12.5px] font-medium text-white"
+            className="w-full rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 py-2 text-[12.5px] font-medium text-white"
           >
             {isAdmin ? "Save Encrypted Connector" : "Admin Role Required"}
           </button>

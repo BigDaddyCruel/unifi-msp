@@ -318,18 +318,19 @@ export function TemplatesView({
   return (
     <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
       {/* Left Column: Saved Templates (top) + Change Jobs & Rollback History (bottom) */}
-      <div className="lg:col-span-5 border-r border-[#232730] bg-[#121418] flex flex-col min-h-0 overflow-hidden">
+      <div className="lg:col-span-5 border-r-2 border-pane surface-sidebar flex flex-col min-h-0 overflow-hidden">
         {/* Top Half: Config Templates */}
-        <div className="flex-1 min-h-0 flex flex-col border-b border-[#232730]">
-          <div className="px-3 py-2 border-b border-[#232730] bg-[#14161a] flex items-center justify-between shrink-0">
-            <span className="text-[11px] font-mono uppercase text-[#8b93a0]">
+        <div className="flex-1 min-h-0 flex flex-col border-b-2 border-pane">
+          <div className="px-3 py-2 border-b border-cyan-500/35 bg-gradient-to-r from-cyan-500/12 via-[#181f2e] to-[#181f2e] flex items-center justify-between shrink-0">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase text-cyan-200 font-semibold">
+              <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
               Config Templates ({templates.length})
             </span>
             {isAdmin && (
               <button
                 type="button"
                 onClick={startNewTemplate}
-                className="inline-flex items-center gap-1 text-[11.5px] text-accent hover:underline"
+                className="inline-flex items-center gap-1 text-[11.5px] text-cyan-300 hover:underline"
               >
                 <Plus className="h-3.5 w-3.5" />
                 New Template
@@ -349,10 +350,10 @@ export function TemplatesView({
                   <div
                     key={tpl.id}
                     onClick={() => selectExistingTemplate(tpl)}
-                    className={`px-3 py-2 border-l-2 cursor-pointer flex items-center justify-between gap-2 ${
+                    className={`px-3 py-2 border-l-[3px] cursor-pointer flex items-center justify-between gap-2 transition-colors ${
                       active
-                        ? "bg-accent-soft border-l-[var(--accent)] text-[#f3f4f6]"
-                        : "border-l-transparent hover:bg-[#191c22] text-[#d1d5db]"
+                        ? "bg-cyan-500/18 border-l-cyan-400 text-cyan-100"
+                        : "border-l-transparent hover:bg-[#171f30] text-[#cbd5e1]"
                     }`}
                   >
                     <div className="min-w-0">
@@ -392,8 +393,8 @@ export function TemplatesView({
 
         {/* Bottom Half: Change Jobs & Rollback History */}
         <div className="flex-1 min-h-0 flex flex-col">
-          <div className="px-3 py-2 border-b border-[#232730] bg-[#14161a] flex items-center justify-between shrink-0">
-            <span className="text-[11px] font-mono uppercase text-[#8b93a0]">
+          <div className="px-3 py-2 border-b border-pane surface-header flex items-center justify-between shrink-0">
+            <span className="text-[11px] font-mono uppercase text-[#cbd5e1]">
               Change Jobs &amp; Rollback History ({changeJobs.length})
             </span>
             <button
@@ -516,14 +517,17 @@ export function TemplatesView({
       </div>
 
       {/* Right Column: Template Editor + Multi-Site Push Preview + Change Job Inspector Drawer */}
-      <div className="lg:col-span-7 bg-[#0d0e11] flex flex-col min-h-0 overflow-y-auto">
-        <form onSubmit={handleSaveTemplate} className="border-b border-[#232730]">
-          <div className="px-4 py-2 border-b border-[#232730] bg-[#14161a] flex items-center justify-between gap-3">
+      <div className="lg:col-span-7 surface-canvas flex flex-col min-h-0 overflow-y-auto">
+        <form onSubmit={handleSaveTemplate} className="border-b-2 border-pane">
+          <div className="px-4 py-2 border-b border-cyan-500/35 bg-gradient-to-r from-cyan-500/12 via-[#181f2e] to-[#181f2e] flex items-center justify-between gap-3">
             <div>
-              <div className="text-[13px] font-semibold text-[#f3f4f6]">
-                {isCreatingNew || !selectedTemplate
-                  ? "New Golden-Config Template"
-                  : `Edit Template: ${selectedTemplate.name}`}
+              <div className="flex items-center gap-2 text-[13px] font-semibold text-[#f3f4f6]">
+                <span className="h-2 w-2 rounded-full bg-cyan-400" />
+                <span>
+                  {isCreatingNew || !selectedTemplate
+                    ? "New Golden-Config Template"
+                    : `Edit Template: ${selectedTemplate.name}`}
+                </span>
               </div>
               <div className="text-[11px] font-mono text-[#7e8796]">
                 Official Network Integration v1 · /v1/connector/consoles/&#123;consoleId&#125;/proxy/network/integration/v1/sites/&#123;siteId&#125;/

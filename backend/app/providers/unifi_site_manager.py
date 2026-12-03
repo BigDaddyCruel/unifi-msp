@@ -1269,6 +1269,7 @@ class UniFiSiteManagerProvider(BaseProvider):
     async def fetch_snapshots(
         self,
         on_progress: ProgressCallback | None = None,
+        target_external_site_ids: set[str] | None = None,
     ) -> list[NormalizedSiteSnapshot]:
         api_key = self.credentials.get("api_key")
         if not api_key:
@@ -1289,12 +1290,12 @@ class UniFiSiteManagerProvider(BaseProvider):
 
         async def _fetch_isp_metrics(client: httpx.AsyncClient) -> list[dict[str, Any]]:
             try:
-                isp_resp = await self._request_with_retry(
-                    client, "GET", f"{self.base_url}/ea/isp-metrics/5m", top_sem
+                return await self._get_cursor_paginated(
+                    client,
+                    f"{self.base_url}/ea/isp-metrics/5m",
+                    top_sem,
+                    raise_for_status=False,
                 )
-                if not isp_resp.is_success:
-                    return []
-                return _extract_data_list(isp_resp.json())
             except Exception:
                 return []
 
@@ -1305,6 +1306,13 @@ class UniFiSiteManagerProvider(BaseProvider):
                 self._get_cursor_paginated(client, f"{self.base_url}/v1/devices", top_sem, raise_for_status=True),
                 _fetch_isp_metrics(client),
             )
+
+            if target_external_site_ids is not None:
+                target_set = {str(sid) for sid in target_external_site_ids}
+                sites_data = [
+                    s for s in sites_data
+                    if str(s.get("siteId") or s.get("id") or "") in target_set
+                ]
 
             hosts_by_id: dict[str, dict[str, Any]] = {}
             for h in hosts_data:
@@ -1467,6 +1475,16 @@ class UniFiSiteManagerProvider(BaseProvider):
                     consoles_timed_out,
                 )
 
+            # Track which multi-site hosts already received unattributed cloud-level fallback devices
+            # so we never duplicate a shared controller's entire device list onto every site on that host.
+            host_has_default_site: dict[str, bool] = {}
+            for s in sites_data:
+                hid = str(s.get("hostId") or "")
+                s_ref = str(_as_dict(s.get("meta")).get("name") or "").lower()
+                if hid and s_ref == "default":
+                    host_has_default_site[hid] = True
+            cloud_fallback_attached_hosts: set[str] = set()
+
             for site in sites_data:
                 site_id = str(site.get("siteId") or site.get("id") or "")
                 host_id = str(site.get("hostId") or "")
@@ -1517,7 +1535,34 @@ class UniFiSiteManagerProvider(BaseProvider):
                     protect_nvr = site_net.get("protect_nvr")
                     protect_cameras = site_net.get("protect_cameras", [])
                 else:
-                    # Fallback if console is offline during sync
+                    # Fallback if console is offline or proxy is unsupported during sync
+                    raw_host_devs = cloud_devices_by_host.get(host_id, [])
+                    if site_count_by_host.get(host_id, 1) > 1:
+                        # On multi-site hosts, attribute by siteId/siteName if present;
+                        # otherwise attach unattributed host devices only once (to default or first site).
+                        attributed = [
+                            d for d in raw_host_devs
+                            if (
+                                str(d.get("siteId") or "") == site_id
+                                or str(d.get("siteName") or d.get("site") or "").strip().lower() == site_ref
+                            )
+                        ]
+                        any_attributed = any(
+                            d.get("siteId") or d.get("siteName") or d.get("site")
+                            for d in raw_host_devs
+                        )
+                        if any_attributed:
+                            fallback_raw_devs = attributed
+                        elif host_id not in cloud_fallback_attached_hosts and (
+                            site_ref == "default" or not host_has_default_site.get(host_id, False)
+                        ):
+                            cloud_fallback_attached_hosts.add(host_id)
+                            fallback_raw_devs = raw_host_devs
+                        else:
+                            fallback_raw_devs = []
+                    else:
+                        fallback_raw_devs = raw_host_devs
+
                     devices = [
                         NormalizedDevice(
                             id=str(d.get("id") or d.get("mac") or d.get("model")),
@@ -1531,7 +1576,7 @@ class UniFiSiteManagerProvider(BaseProvider):
                             firmware_available_version=str(d.get("updateAvailable") or "").strip() or None,
                             firmware_upgradable=str(d.get("firmwareStatus") or "").lower() == "updateavailable",
                         )
-                        for d in cloud_devices_by_host.get(host_id, [])
+                        for d in fallback_raw_devs
                     ]
                     networks, wlans, fw_rules = [], [], []
                     fw_zones, acl_rules, dns_policies, wans, vpns, lags, pending_devices, clients = (

@@ -34,6 +34,7 @@ class DemoFleetProvider(BaseProvider):
     async def fetch_snapshots(
         self,
         on_progress: ProgressCallback | None = None,
+        target_external_site_ids: set[str] | None = None,
     ) -> list[NormalizedSiteSnapshot]:
         drift_active = self.sync_counter % 2 == 1
 

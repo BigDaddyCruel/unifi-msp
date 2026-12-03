@@ -6,6 +6,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import database
@@ -13,7 +14,7 @@ from ..audit.drift import compute_snapshot_hash, diff_snapshots
 from ..audit.engine import evaluate_site
 from ..config import get_settings
 from ..crypto import SecretVault
-from ..exporters.webhook import dispatch_webhooks
+from ..exporters.webhook import dispatch_webhook_batch
 from ..models import (
     AuditRun,
     Client,
@@ -434,7 +435,157 @@ def _persist_isp_metrics(
         db.flush()
 
 
-async def sync_connector(db: Session, connector: Connector, actor: str = "system") -> dict:
+_MAX_SNAPSHOTS_PER_SITE = 20
+_MAX_AUDIT_RUNS_PER_SITE = 20
+_MAX_DIFFS_PER_SITE = 50
+_MAX_CLIENT_EVENTS_PER_SITE = 500
+_MAX_SITE_METRICS_PER_SITE = 500
+_MAX_ISP_METRICS_PER_SITE = 1000
+_WEBHOOK_CONSOLIDATE_THRESHOLD = 20
+
+
+def _prune_site_history(db: Session, site_id: int) -> None:
+    """Keep per-site historical rows bounded so SQLite stays fast on large fleets."""
+    # 1. Trim old AuditRuns (and their Findings)
+    old_run_ids = [
+        r[0]
+        for r in db.query(AuditRun.id)
+        .filter(AuditRun.site_id == site_id)
+        .order_by(AuditRun.ran_at.desc(), AuditRun.id.desc())
+        .offset(_MAX_AUDIT_RUNS_PER_SITE)
+        .all()
+    ]
+    if old_run_ids:
+        db.query(Finding).filter(Finding.audit_run_id.in_(old_run_ids)).delete(synchronize_session=False)
+        db.query(AuditRun).filter(AuditRun.id.in_(old_run_ids)).delete(synchronize_session=False)
+
+    # 2. Trim old SnapshotDiffs
+    old_diff_ids = [
+        r[0]
+        for r in db.query(SnapshotDiff.id)
+        .filter(SnapshotDiff.site_id == site_id)
+        .order_by(SnapshotDiff.created_at.desc(), SnapshotDiff.id.desc())
+        .offset(_MAX_DIFFS_PER_SITE)
+        .all()
+    ]
+    if old_diff_ids:
+        db.query(SnapshotDiff).filter(SnapshotDiff.id.in_(old_diff_ids)).delete(synchronize_session=False)
+
+    # 3. Trim old Snapshots while preserving any still referenced by remaining AuditRuns or SnapshotDiffs
+    candidate_snap_ids = [
+        r[0]
+        for r in db.query(Snapshot.id)
+        .filter(Snapshot.site_id == site_id)
+        .order_by(Snapshot.captured_at.desc(), Snapshot.id.desc())
+        .offset(_MAX_SNAPSHOTS_PER_SITE)
+        .all()
+    ]
+    if candidate_snap_ids:
+        referenced_ids: set[int] = {
+            r[0]
+            for r in db.query(AuditRun.snapshot_id)
+            .filter(AuditRun.site_id == site_id, AuditRun.snapshot_id.in_(candidate_snap_ids))
+            .all()
+        }
+        diff_refs = (
+            db.query(SnapshotDiff.from_snapshot_id, SnapshotDiff.to_snapshot_id)
+            .filter(SnapshotDiff.site_id == site_id)
+            .all()
+        )
+        for from_id, to_id in diff_refs:
+            referenced_ids.add(from_id)
+            referenced_ids.add(to_id)
+        deletable_snap_ids = [sid for sid in candidate_snap_ids if sid not in referenced_ids]
+        if deletable_snap_ids:
+            db.query(Snapshot).filter(Snapshot.id.in_(deletable_snap_ids)).delete(synchronize_session=False)
+
+    # 4. Trim old ClientEvents, SiteMetricSamples, and IspMetricSamples
+    old_ev_ids = [
+        r[0]
+        for r in db.query(ClientEvent.id)
+        .filter(ClientEvent.site_id == site_id)
+        .order_by(ClientEvent.occurred_at.desc(), ClientEvent.id.desc())
+        .offset(_MAX_CLIENT_EVENTS_PER_SITE)
+        .all()
+    ]
+    if old_ev_ids:
+        db.query(ClientEvent).filter(ClientEvent.id.in_(old_ev_ids)).delete(synchronize_session=False)
+
+    old_metric_ids = [
+        r[0]
+        for r in db.query(SiteMetricSample.id)
+        .filter(SiteMetricSample.site_id == site_id)
+        .order_by(SiteMetricSample.captured_at.desc(), SiteMetricSample.id.desc())
+        .offset(_MAX_SITE_METRICS_PER_SITE)
+        .all()
+    ]
+    if old_metric_ids:
+        db.query(SiteMetricSample).filter(SiteMetricSample.id.in_(old_metric_ids)).delete(synchronize_session=False)
+
+    old_isp_ids = [
+        r[0]
+        for r in db.query(IspMetricSample.id)
+        .filter(IspMetricSample.site_id == site_id)
+        .order_by(IspMetricSample.metric_time.desc(), IspMetricSample.id.desc())
+        .offset(_MAX_ISP_METRICS_PER_SITE)
+        .all()
+    ]
+    if old_isp_ids:
+        db.query(IspMetricSample).filter(IspMetricSample.id.in_(old_isp_ids)).delete(synchronize_session=False)
+
+
+def _prune_stale_sites(
+    db: Session,
+    connector_id: int,
+    seen_external_site_ids: set[str],
+) -> int:
+    """Remove decommissioned sites no longer returned by a full connector sync, plus orphaned clients."""
+    stale_sites = (
+        db.query(Site)
+        .filter(
+            Site.connector_id == connector_id,
+            ~Site.external_site_id.in_(seen_external_site_ids),
+        )
+        .all()
+    )
+    if not stale_sites:
+        return 0
+
+    stale_site_ids = [s.id for s in stale_sites]
+    affected_client_ids = {s.client_id for s in stale_sites}
+
+    run_ids = [
+        r[0] for r in db.query(AuditRun.id).filter(AuditRun.site_id.in_(stale_site_ids)).all()
+    ]
+    if run_ids:
+        db.query(Finding).filter(Finding.audit_run_id.in_(run_ids)).delete(synchronize_session=False)
+    db.query(AuditRun).filter(AuditRun.site_id.in_(stale_site_ids)).delete(synchronize_session=False)
+    db.query(SnapshotDiff).filter(SnapshotDiff.site_id.in_(stale_site_ids)).delete(synchronize_session=False)
+    for stale_site in stale_sites:
+        db.delete(stale_site)
+    db.flush()
+
+    if affected_client_ids:
+        remaining_counts = dict(
+            db.query(Site.client_id, func.count(Site.id))
+            .filter(Site.client_id.in_(affected_client_ids))
+            .group_by(Site.client_id)
+            .all()
+        )
+        orphan_client_ids = [cid for cid in affected_client_ids if remaining_counts.get(cid, 0) == 0]
+        if orphan_client_ids:
+            db.query(Client).filter(Client.id.in_(orphan_client_ids)).delete(synchronize_session=False)
+
+    logger.info("Pruned %d stale site(s) from connector %s.", len(stale_sites), connector_id)
+    return len(stale_sites)
+
+
+async def sync_connector(
+    db: Session,
+    connector: Connector,
+    actor: str = "system",
+    target_external_site_ids: set[str] | None = None,
+) -> dict:
     settings = get_settings()
     vault = SecretVault(settings.encryption_key)
     default_policy = ensure_default_policy(db)
@@ -465,7 +616,10 @@ async def sync_connector(db: Session, connector: Connector, actor: str = "system
             verify_tls=connector.verify_tls,
             sync_counter=connector.sync_counter,
         )
-        snapshots = await provider.fetch_snapshots(on_progress=_on_progress)
+        snapshots = await provider.fetch_snapshots(
+            on_progress=_on_progress,
+            target_external_site_ids=target_external_site_ids,
+        )
     except asyncio.CancelledError:
         _update_sync_state(
             connector_id,
@@ -492,6 +646,11 @@ async def sync_connector(db: Session, connector: Connector, actor: str = "system
     drift_events = 0
     total_snaps = len(snapshots)
     webhooks = db.query(WebhookTarget).filter(WebhookTarget.enabled.is_(True)).all()
+    queued_audit_events: list[tuple[str, dict[str, Any]]] = []
+    queued_drift_events: list[tuple[str, dict[str, Any]]] = []
+    seen_external_site_ids: set[str] = set()
+    fleet_scores: list[int] = []
+    fleet_severity_totals: dict[str, int] = {}
 
     _update_sync_state(
         connector_id,
@@ -503,6 +662,7 @@ async def sync_connector(db: Session, connector: Connector, actor: str = "system
     )
 
     for snap_model in snapshots:
+        seen_external_site_ids.add(snap_model.external_site_id)
         client = db.query(Client).filter(Client.name == snap_model.client_name).first()
         if not client:
             client = Client(name=snap_model.client_name, policy_profile_id=default_policy.id)
@@ -648,6 +808,8 @@ async def sync_connector(db: Session, connector: Connector, actor: str = "system
         site.finding_counts_json = result.severity_counts
         synced_sites += 1
 
+        _prune_site_history(db, site.id)
+
         if synced_sites % 5 == 0 or synced_sites == total_snaps:
             db.commit()
         _update_sync_state(
@@ -661,35 +823,64 @@ async def sync_connector(db: Session, connector: Connector, actor: str = "system
         await asyncio.sleep(0)
 
         if webhooks:
-            await dispatch_webhooks(
-                webhooks,
-                vault,
-                "audit.completed",
-                {
-                    "client": client.name,
-                    "site": site.name,
-                    "score": result.score,
-                    "grade": result.grade,
-                    "severity_counts": result.severity_counts,
-                },
-            )
-            if drift_changes:
-                await dispatch_webhooks(
-                    webhooks,
-                    vault,
-                    "drift.detected",
-                    {
-                        "client": client.name,
-                        "site": site.name,
-                        "change_count": len(drift_changes),
-                        "changes": [c.model_dump() for c in drift_changes],
-                    },
+            fleet_scores.append(result.score)
+            for sev_k, sev_v in result.severity_counts.items():
+                fleet_severity_totals[sev_k] = fleet_severity_totals.get(sev_k, 0) + int(sev_v)
+            if total_snaps <= _WEBHOOK_CONSOLIDATE_THRESHOLD:
+                queued_audit_events.append(
+                    (
+                        "audit.completed",
+                        {
+                            "client": client.name,
+                            "site": site.name,
+                            "score": result.score,
+                            "grade": result.grade,
+                            "severity_counts": result.severity_counts,
+                        },
+                    )
                 )
+            if drift_changes:
+                queued_drift_events.append(
+                    (
+                        "drift.detected",
+                        {
+                            "client": client.name,
+                            "site": site.name,
+                            "change_count": len(drift_changes),
+                            "changes": [c.model_dump() for c in drift_changes],
+                        },
+                    )
+                )
+
+    if target_external_site_ids is None and seen_external_site_ids:
+        _prune_stale_sites(db, connector.id, seen_external_site_ids)
 
     connector.sync_counter += 1
     connector.last_sync_at = datetime.now(timezone.utc)
     connector.last_error = None
     db.commit()
+
+    if webhooks:
+        batch_events: list[tuple[str, dict[str, Any]]] = []
+        if total_snaps > _WEBHOOK_CONSOLIDATE_THRESHOLD:
+            avg_score = round(sum(fleet_scores) / len(fleet_scores), 1) if fleet_scores else 0.0
+            batch_events.append(
+                (
+                    "audit.completed",
+                    {
+                        "connector": connector.name,
+                        "synced_sites": synced_sites,
+                        "drift_events": drift_events,
+                        "average_score": avg_score,
+                        "severity_counts": fleet_severity_totals,
+                    },
+                )
+            )
+        else:
+            batch_events.extend(queued_audit_events)
+        batch_events.extend(queued_drift_events)
+        if batch_events:
+            await dispatch_webhook_batch(webhooks, vault, batch_events)
 
     sync_result = {
         "connector_id": connector.id,

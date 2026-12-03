@@ -61,6 +61,14 @@ def ensure_schema_migrations(target_engine) -> None:
         ],
     }
 
+    index_ddls = [
+        "CREATE INDEX IF NOT EXISTS ix_snapshots_site_captured_id ON snapshots (site_id, captured_at DESC, id DESC)",
+        "CREATE INDEX IF NOT EXISTS ix_audit_runs_site_ran_id ON audit_runs (site_id, ran_at DESC, id DESC)",
+        "CREATE INDEX IF NOT EXISTS ix_snapshot_diffs_site_created_id ON snapshot_diffs (site_id, created_at DESC, id DESC)",
+        "CREATE INDEX IF NOT EXISTS ix_client_events_site_occurred_id ON client_events (site_id, occurred_at DESC, id DESC)",
+        "CREATE INDEX IF NOT EXISTS ix_site_metrics_site_captured_id ON site_metric_samples (site_id, captured_at DESC, id DESC)",
+    ]
+
     with target_engine.begin() as conn:
         for table_name, columns in migrations.items():
             rows = conn.execute(text(f"PRAGMA table_info({table_name})")).fetchall()
@@ -70,3 +78,5 @@ def ensure_schema_migrations(target_engine) -> None:
             for col_name, col_ddl in columns:
                 if col_name not in existing_cols:
                     conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl}"))
+        for ddl in index_ddls:
+            conn.execute(text(ddl))

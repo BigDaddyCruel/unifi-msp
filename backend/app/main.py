@@ -7,7 +7,8 @@ from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.orm import Session
+from sqlalchemy import func
+from sqlalchemy.orm import Session, joinedload
 
 from .audit.rules import RULE_CATALOG
 from .audit.wifi_optimizer import analyze_site_wifi
@@ -195,7 +196,11 @@ def create_app() -> FastAPI:
         _user: User = Depends(get_current_user),
         db: Session = Depends(get_db),
     ):
-        sites = db.query(Site).all()
+        sites = (
+            db.query(Site)
+            .options(joinedload(Site.client), joinedload(Site.connector))
+            .all()
+        )
         clients = db.query(Client).count()
         scores = [s.latest_score for s in sites if s.latest_score is not None]
         avg_score = round(sum(scores) / len(scores), 1) if scores else 0.0
@@ -584,6 +589,7 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=404, detail="Connector not found")
         clear_sync_state(connector_id)
         site_ids = [s.id for s in conn.sites]
+        client_ids = {s.client_id for s in conn.sites}
         if site_ids:
             run_ids = [
                 r[0]
@@ -594,6 +600,17 @@ def create_app() -> FastAPI:
             db.query(AuditRun).filter(AuditRun.site_id.in_(site_ids)).delete(synchronize_session=False)
             db.query(SnapshotDiff).filter(SnapshotDiff.site_id.in_(site_ids)).delete(synchronize_session=False)
         db.delete(conn)
+        db.flush()
+        if client_ids:
+            remaining_counts = dict(
+                db.query(Site.client_id, func.count(Site.id))
+                .filter(Site.client_id.in_(client_ids))
+                .group_by(Site.client_id)
+                .all()
+            )
+            orphan_client_ids = [cid for cid in client_ids if remaining_counts.get(cid, 0) == 0]
+            if orphan_client_ids:
+                db.query(Client).filter(Client.id.in_(orphan_client_ids)).delete(synchronize_session=False)
         db.commit()
         return Response(status_code=204)
 
@@ -609,13 +626,16 @@ def create_app() -> FastAPI:
         db: Session = Depends(get_db),
     ):
         clients = db.query(Client).order_by(Client.name).all()
+        site_counts = dict(
+            db.query(Site.client_id, func.count(Site.id)).group_by(Site.client_id).all()
+        )
         return [
             ClientOut(
                 id=c.id,
                 name=c.name,
                 external_ref=c.external_ref,
                 policy_profile_id=c.policy_profile_id,
-                site_count=len(c.sites),
+                site_count=int(site_counts.get(c.id, 0)),
             )
             for c in clients
         ]

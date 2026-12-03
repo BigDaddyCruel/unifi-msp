@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Search, Users } from "lucide-react";
 import type { EnrichedClient, SiteClientsResponse } from "../types";
 import {
@@ -30,6 +30,8 @@ export function ClientsView({
   const [typeFilter, setTypeFilter] = useState<ClientTypeFilter>("all");
   const [search, setSearch] = useState("");
   const [showEvents, setShowEvents] = useState(true);
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 100;
 
   const clients = data?.clients ?? [];
   const recentEvents = data?.recent_events ?? [];
@@ -70,6 +72,17 @@ export function ClientsView({
       return true;
     });
   }, [clients, typeFilter, search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [typeFilter, search, data]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredClients.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedClients = useMemo(
+    () => filteredClients.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filteredClients, safePage]
+  );
 
   const clientByMac = useMemo(() => {
     const map = new Map<string, EnrichedClient>();
@@ -174,7 +187,7 @@ export function ClientsView({
                 </td>
               </tr>
             ) : (
-              filteredClients.map((cli) => {
+              pagedClients.map((cli) => {
                 const selected = selectedKey === `client:${cli.id}`;
                 const key = normMac(cli.mac) || cli.id.toLowerCase();
                 const evCount = eventCountByMac.get(key) ?? 0;
@@ -225,6 +238,35 @@ export function ClientsView({
             )}
           </tbody>
         </table>
+        {totalPages > 1 && (
+          <div className="px-3 py-1.5 border-t border-[#1d2028] bg-[#101216] flex items-center justify-between font-mono text-[11px] text-[#8b93a0]">
+            <span>
+              Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredClients.length)} of{" "}
+              {filteredClients.length} clients
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="rounded border border-[#2a2f38] bg-[#15181e] px-2 py-0.5 text-[#d1d5db] disabled:opacity-40"
+              >
+                Prev
+              </button>
+              <span>
+                Page {safePage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="rounded border border-[#2a2f38] bg-[#15181e] px-2 py-0.5 text-[#d1d5db] disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Compact Recent Site Roam & Connection Events Strip */}

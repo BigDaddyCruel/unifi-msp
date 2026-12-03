@@ -6,8 +6,18 @@
   --accent: #3b82f6;
   --accent-hover: #2563eb;
   --accent-text: #93c5fd;
-  --accent-soft: rgba(59, 130, 246, 0.14);
-  --accent-border: rgba(59, 130, 246, 0.42);
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --accent-border: rgba(59, 130, 246, 0.48);
+
+  /* Layered surface hierarchy so chrome, sidebars, canvas, and inspectors clearly separate */
+  --surface-rail: #080a0f;
+  --surface-sidebar: #0e131d;
+  --surface-canvas: #121620;
+  --surface-header: #181f2e;
+  --surface-elevated: #1b2233;
+  --surface-well: #0b0e15;
+  --border-pane: #2f3a52;
+  --border-subtle: #1e2536;
 }
 
 [data-accent="teal"] {
@@ -45,7 +55,7 @@ body,
   width: 100%;
   margin: 0;
   padding: 0;
-  background-color: #0d0e11;
+  background-color: var(--surface-canvas);
   color: #e4e7ec;
   font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   font-size: 13px;
@@ -98,4 +108,30 @@ pre,
 .focus-accent:focus {
   border-color: var(--accent);
   outline: none;
+}
+
+/* Layered Surface & Pane Utilities */
+.surface-rail {
+  background-color: var(--surface-rail);
+}
+.surface-sidebar {
+  background-color: var(--surface-sidebar);
+}
+.surface-canvas {
+  background-color: var(--surface-canvas);
+}
+.surface-header {
+  background-color: var(--surface-header);
+}
+.surface-elevated {
+  background-color: var(--surface-elevated);
+}
+.surface-well {
+  background-color: var(--surface-well);
+}
+.border-pane {
+  border-color: var(--border-pane);
+}
+.border-subtle {
+  border-color: var(--border-subtle);
 }

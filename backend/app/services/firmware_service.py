@@ -6,7 +6,8 @@ from collections import defaultdict
 from typing import Any
 
 import httpx
-from sqlalchemy.orm import Session
+from sqlalchemy import func
+from sqlalchemy.orm import Session, joinedload
 
 from ..models import Connector, FirmwareBaseline, FirmwareRolloutPlan, Site, Snapshot, utcnow
 from ..schemas import (
@@ -68,16 +69,24 @@ def compare_versions(a: str | None, b: str | None) -> int:
 
 
 def _latest_snapshots_by_site(db: Session, sites: list[Site]) -> dict[int, dict[str, Any]]:
+    if not sites:
+        return {}
+    site_ids = [s.id for s in sites]
+    # Fetch latest snapshot ID per site in a single grouped query (instead of N per-site queries)
+    latest_id_rows = (
+        db.query(Snapshot.site_id, func.max(Snapshot.id))
+        .filter(Snapshot.site_id.in_(site_ids))
+        .group_by(Snapshot.site_id)
+        .all()
+    )
+    latest_ids = [int(row[1]) for row in latest_id_rows if row[1] is not None]
+    if not latest_ids:
+        return {}
+    snaps = db.query(Snapshot).filter(Snapshot.id.in_(latest_ids)).all()
     result: dict[int, dict[str, Any]] = {}
-    for site in sites:
-        snap = (
-            db.query(Snapshot)
-            .filter(Snapshot.site_id == site.id)
-            .order_by(Snapshot.captured_at.desc(), Snapshot.id.desc())
-            .first()
-        )
-        if snap and isinstance(snap.normalized_payload_json, dict):
-            result[site.id] = snap.normalized_payload_json
+    for snap in snaps:
+        if isinstance(snap.normalized_payload_json, dict):
+            result[snap.site_id] = snap.normalized_payload_json
     return result
 
 
@@ -123,7 +132,11 @@ def build_firmware_matrix(
     status_filter: str | None = None,
 ) -> FirmwareMatrixOut:
     """Aggregate fleet-wide device firmware inventory, model drift matrix, and MSP baseline compliance."""
-    site_q = db.query(Site).order_by(Site.name.asc())
+    site_q = (
+        db.query(Site)
+        .options(joinedload(Site.client), joinedload(Site.connector))
+        .order_by(Site.name.asc())
+    )
     if site_id is not None:
         site_q = site_q.filter(Site.id == site_id)
     sites = site_q.all()
@@ -605,14 +618,18 @@ async def verify_rollout_wave(
     targets = wave.get("targets") or []
     if sync_first:
         site_ids = {int(t["site_id"]) for t in targets if t.get("site_id") is not None}
-        connector_ids = {
-            s.connector_id
-            for s in db.query(Site).filter(Site.id.in_(site_ids)).all()
-        }
-        for cid in connector_ids:
+        ext_ids_by_connector: dict[int, set[str]] = defaultdict(set)
+        for s in db.query(Site).filter(Site.id.in_(site_ids)).all():
+            ext_ids_by_connector[s.connector_id].add(s.external_site_id)
+        for cid, ext_ids in ext_ids_by_connector.items():
             conn = db.get(Connector, cid)
             if conn:
-                await sync_connector(db, conn, actor=f"firmware_verify:{actor}")
+                await sync_connector(
+                    db,
+                    conn,
+                    actor=f"firmware_verify:{actor}",
+                    target_external_site_ids=ext_ids,
+                )
 
     matrix = build_firmware_matrix(db)
     live_map = {(d.site_id, d.device_id): d for d in matrix.devices}
