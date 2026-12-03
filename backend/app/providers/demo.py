@@ -18,7 +18,7 @@ from ..schemas import (
     NormalizedWAN,
     NormalizedWLAN,
 )
-from .base import BaseProvider
+from .base import BaseProvider, ProgressCallback
 
 
 class DemoFleetProvider(BaseProvider):
@@ -31,7 +31,10 @@ class DemoFleetProvider(BaseProvider):
     def __init__(self, sync_counter: int = 0) -> None:
         self.sync_counter = sync_counter
 
-    async def fetch_snapshots(self) -> list[NormalizedSiteSnapshot]:
+    async def fetch_snapshots(
+        self,
+        on_progress: ProgressCallback | None = None,
+    ) -> list[NormalizedSiteSnapshot]:
         drift_active = self.sync_counter % 2 == 1
 
         # Site 1: Acme Dental Group — Main Clinic (several high/critical findings + simulated drift)

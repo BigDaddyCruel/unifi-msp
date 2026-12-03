@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from .. import database
 from ..audit.drift import compute_snapshot_hash, diff_snapshots
 from ..audit.engine import evaluate_site
 from ..config import get_settings
@@ -33,6 +36,138 @@ from ..schemas import (
     NormalizedSiteSnapshot,
     PolicySettings,
 )
+
+logger = logging.getLogger(__name__)
+
+_SYNC_STATES: dict[int, dict[str, Any]] = {}
+_SYNC_TASKS: dict[int, asyncio.Task[None]] = {}
+
+
+def _utc_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _default_sync_state(connector_id: int) -> dict[str, Any]:
+    return {
+        "connector_id": connector_id,
+        "status": "idle",
+        "stage": "idle",
+        "message": "",
+        "consoles_done": 0,
+        "consoles_total": 0,
+        "sites_total": 0,
+        "sites_saved": 0,
+        "started_at": None,
+        "updated_at": None,
+        "finished_at": None,
+        "error": None,
+        "result": None,
+    }
+
+
+def _update_sync_state(connector_id: int, **updates: Any) -> dict[str, Any]:
+    state = _SYNC_STATES.setdefault(connector_id, _default_sync_state(connector_id))
+    state.update(updates)
+    state["updated_at"] = _utc_iso()
+    return dict(state)
+
+
+def get_sync_status(connector_id: int) -> dict[str, Any]:
+    state = _SYNC_STATES.get(connector_id)
+    if state is None:
+        return _default_sync_state(connector_id)
+    return dict(state)
+
+
+def get_all_sync_statuses() -> dict[int, dict[str, Any]]:
+    return {cid: dict(state) for cid, state in _SYNC_STATES.items()}
+
+
+def clear_sync_state(connector_id: int) -> None:
+    task = _SYNC_TASKS.pop(connector_id, None)
+    if task is not None and not task.done():
+        task.cancel()
+    _SYNC_STATES.pop(connector_id, None)
+
+
+def start_background_sync(connector_id: int, actor: str = "system") -> dict[str, Any]:
+    existing_task = _SYNC_TASKS.get(connector_id)
+    if existing_task is not None and not existing_task.done():
+        return get_sync_status(connector_id)
+
+    now = _utc_iso()
+    state = _update_sync_state(
+        connector_id,
+        status="running",
+        stage="discovering",
+        message="Starting sync...",
+        consoles_done=0,
+        consoles_total=0,
+        sites_total=0,
+        sites_saved=0,
+        started_at=now,
+        finished_at=None,
+        error=None,
+        result=None,
+    )
+
+    async def _runner() -> None:
+        db = database.SessionLocal()
+        try:
+            conn = db.get(Connector, connector_id)
+            if not conn:
+                _update_sync_state(
+                    connector_id,
+                    status="failed",
+                    stage="failed",
+                    message="Connector not found.",
+                    error="Connector not found",
+                    finished_at=_utc_iso(),
+                )
+                return
+            await sync_connector(db, conn, actor=actor)
+        except asyncio.CancelledError:
+            db.rollback()
+            _update_sync_state(
+                connector_id,
+                status="cancelled",
+                stage="cancelled",
+                message="Sync cancelled by user.",
+                finished_at=_utc_iso(),
+            )
+            raise
+        except Exception as exc:
+            logger.exception("Background sync failed for connector %s", connector_id)
+            db.rollback()
+            _update_sync_state(
+                connector_id,
+                status="failed",
+                stage="failed",
+                message=f"Sync failed: {exc}",
+                error=str(exc),
+                finished_at=_utc_iso(),
+            )
+        finally:
+            db.close()
+            if _SYNC_TASKS.get(connector_id) is asyncio.current_task():
+                _SYNC_TASKS.pop(connector_id, None)
+
+    _SYNC_TASKS[connector_id] = asyncio.create_task(_runner())
+    return state
+
+
+def cancel_background_sync(connector_id: int) -> dict[str, Any]:
+    task = _SYNC_TASKS.get(connector_id)
+    if task is not None and not task.done():
+        task.cancel()
+        return _update_sync_state(
+            connector_id,
+            status="cancelled",
+            stage="cancelled",
+            message="Cancelling sync...",
+            finished_at=_utc_iso(),
+        )
+    return get_sync_status(connector_id)
 
 
 def _norm_mac(value: str | None) -> str:
@@ -303,6 +438,23 @@ async def sync_connector(db: Session, connector: Connector, actor: str = "system
     settings = get_settings()
     vault = SecretVault(settings.encryption_key)
     default_policy = ensure_default_policy(db)
+    connector_id = connector.id
+
+    existing = _SYNC_STATES.get(connector_id)
+    started_at = existing.get("started_at") if existing and existing.get("status") == "running" else _utc_iso()
+    _update_sync_state(
+        connector_id,
+        status="running",
+        stage="discovering",
+        message="Connecting to UniFi API...",
+        started_at=started_at,
+        finished_at=None,
+        error=None,
+        result=None,
+    )
+
+    def _on_progress(payload: dict[str, Any]) -> None:
+        _update_sync_state(connector_id, status="running", **payload)
 
     try:
         creds = vault.decrypt_dict(connector.encrypted_credentials) if connector.encrypted_credentials else {}
@@ -313,15 +465,42 @@ async def sync_connector(db: Session, connector: Connector, actor: str = "system
             verify_tls=connector.verify_tls,
             sync_counter=connector.sync_counter,
         )
-        snapshots = await provider.fetch_snapshots()
+        snapshots = await provider.fetch_snapshots(on_progress=_on_progress)
+    except asyncio.CancelledError:
+        _update_sync_state(
+            connector_id,
+            status="cancelled",
+            stage="cancelled",
+            message="Sync cancelled.",
+            finished_at=_utc_iso(),
+        )
+        raise
     except Exception as exc:
         connector.last_error = str(exc)
         db.commit()
+        _update_sync_state(
+            connector_id,
+            status="failed",
+            stage="failed",
+            message=f"Sync failed: {exc}",
+            error=str(exc),
+            finished_at=_utc_iso(),
+        )
         raise
 
     synced_sites = 0
     drift_events = 0
+    total_snaps = len(snapshots)
     webhooks = db.query(WebhookTarget).filter(WebhookTarget.enabled.is_(True)).all()
+
+    _update_sync_state(
+        connector_id,
+        status="running",
+        stage="saving",
+        sites_total=total_snaps,
+        sites_saved=0,
+        message=f"Auditing and saving sites (0/{total_snaps})...",
+    )
 
     for snap_model in snapshots:
         client = db.query(Client).filter(Client.name == snap_model.client_name).first()
@@ -469,6 +648,18 @@ async def sync_connector(db: Session, connector: Connector, actor: str = "system
         site.finding_counts_json = result.severity_counts
         synced_sites += 1
 
+        if synced_sites % 5 == 0 or synced_sites == total_snaps:
+            db.commit()
+        _update_sync_state(
+            connector_id,
+            status="running",
+            stage="saving",
+            sites_total=total_snaps,
+            sites_saved=synced_sites,
+            message=f"Auditing and saving sites ({synced_sites}/{total_snaps})...",
+        )
+        await asyncio.sleep(0)
+
         if webhooks:
             await dispatch_webhooks(
                 webhooks,
@@ -500,12 +691,31 @@ async def sync_connector(db: Session, connector: Connector, actor: str = "system
     connector.last_error = None
     db.commit()
 
-    return {
+    sync_result = {
         "connector_id": connector.id,
         "synced_sites": synced_sites,
         "drift_events": drift_events,
         "sync_counter": connector.sync_counter,
     }
+    _update_sync_state(
+        connector_id,
+        status="completed",
+        stage="completed",
+        sites_total=total_snaps,
+        sites_saved=synced_sites,
+        message=f"Sync complete: {synced_sites} site(s), {drift_events} drift event(s).",
+        finished_at=_utc_iso(),
+        error=None,
+        result=sync_result,
+    )
+    logger.info(
+        "Connector %s (%s) sync complete: %d site(s), %d drift event(s).",
+        connector.id,
+        connector.name,
+        synced_sites,
+        drift_events,
+    )
+    return sync_result
 
 
 async def seed_demo_fleet_if_empty(db: Session) -> None:

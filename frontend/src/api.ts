@@ -3,6 +3,7 @@ import type {
   ClientSummary,
   ConfigTemplate,
   Connector,
+  ConnectorSyncStatus,
   DeviceRestartResult,
   FirmwareBaseline,
   FirmwareMatrix,
@@ -141,6 +142,18 @@ export async function syncConnector(
   connectorId: number
 ): Promise<{ connector_id: number; synced_sites: number; drift_events: number; sync_counter: number }> {
   return apiFetch(`/api/connectors/${connectorId}/sync`, { method: "POST" });
+}
+
+export async function startConnectorSync(connectorId: number): Promise<ConnectorSyncStatus> {
+  return apiFetch(`/api/connectors/${connectorId}/sync?background=true`, { method: "POST" });
+}
+
+export async function fetchConnectorSyncStatuses(): Promise<Record<string, ConnectorSyncStatus>> {
+  return apiFetch("/api/connectors/sync-status");
+}
+
+export async function cancelConnectorSync(connectorId: number): Promise<ConnectorSyncStatus> {
+  return apiFetch(`/api/connectors/${connectorId}/sync/cancel`, { method: "POST" });
 }
 
 export async function updateConnectorSchedule(

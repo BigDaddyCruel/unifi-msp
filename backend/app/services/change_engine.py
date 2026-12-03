@@ -12,7 +12,7 @@ from ..audit.drift import compute_snapshot_hash, diff_snapshots
 from ..config import get_settings
 from ..crypto import SecretVault, redact_secrets
 from ..models import ChangeJob, ConfigTemplate, Site, Snapshot, SnapshotDiff, utcnow
-from ..providers.unifi_site_manager import UniFiSiteManagerProvider
+from ..providers.unifi_site_manager import UniFiSiteManagerProvider, _as_dict, _extract_data_list
 from ..schemas import (
     NormalizedACLRule,
     NormalizedDNSPolicy,
@@ -537,17 +537,42 @@ def _mark_job_failed(
     return job
 
 
+async def _fetch_all_site_manager_sites(
+    client: httpx.AsyncClient,
+    base_url: str,
+    headers: dict[str, str],
+) -> list[dict[str, Any]]:
+    from urllib.parse import quote
+
+    sites_data: list[dict[str, Any]] = []
+    seen_tokens: set[str] = set()
+    next_token: str | None = None
+
+    for _ in range(100):
+        url = f"{base_url}/v1/sites" if not next_token else f"{base_url}/v1/sites?nextToken={quote(next_token, safe='')}"
+        sites_resp = await client.request("GET", url, headers=headers)
+        if not sites_resp.is_success:
+            raise RuntimeError(f"Failed to query /v1/sites (HTTP {sites_resp.status_code})")
+        body = sites_resp.json()
+        sites_data.extend(_extract_data_list(body))
+        if not isinstance(body, dict):
+            break
+        token = str(body.get("nextToken") or "").strip()
+        if not token or token in seen_tokens:
+            break
+        seen_tokens.add(token)
+        next_token = token
+
+    return sites_data
+
+
 async def _resolve_site_proxy_url(
     client: httpx.AsyncClient,
     base_url: str,
     headers: dict[str, str],
     external_site_id: str,
 ) -> str:
-    sites_resp = await client.request("GET", f"{base_url}/v1/sites", headers=headers)
-    if not sites_resp.is_success:
-        raise RuntimeError(f"Failed to query /v1/sites (HTTP {sites_resp.status_code})")
-
-    sites_data = (sites_resp.json() or {}).get("data", [])
+    sites_data = await _fetch_all_site_manager_sites(client, base_url, headers)
     matched_site = next(
         (s for s in sites_data if str(s.get("siteId") or s.get("id")) == str(external_site_id)),
         None,
@@ -559,13 +584,13 @@ async def _resolve_site_proxy_url(
     if not console_id:
         raise RuntimeError(f"Missing hostId/consoleId for site '{external_site_id}'")
 
-    site_ref = str((matched_site.get("meta") or {}).get("name") or "default").lower()
+    site_ref = str(_as_dict(matched_site.get("meta")).get("name") or "default").lower()
     proxy_base = f"{base_url}/v1/connector/consoles/{console_id}/proxy/network/integration/v1"
     integ_resp = await client.request("GET", f"{proxy_base}/sites?limit=100", headers=headers)
     if not integ_resp.is_success:
         raise RuntimeError(f"Failed to query integration sites (HTTP {integ_resp.status_code})")
 
-    net_sites = (integ_resp.json() or {}).get("data", [])
+    net_sites = _extract_data_list(integ_resp.json())
     matched_ns = next(
         (
             ns

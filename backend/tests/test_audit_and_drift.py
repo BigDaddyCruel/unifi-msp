@@ -888,3 +888,248 @@ def test_demo_fleet_enriched_fields():
     assert any(len(d.ports) > 0 for d in summit.devices)
     assert any(d.uplink_device_id for d in summit.devices)
     assert any("53" in r.dst_port and r.action == "drop" for r in summit.firewall_rules)
+
+
+def test_unifi_site_manager_list_fields_pagination_and_fast_test(monkeypatch):
+    # Regression: UniFi Integration API v1 returns "interfaces": ["ports", "radios"] on list endpoints.
+    # If detail fetch fails or omits interfaces (e.g. offline device), normalization must not raise
+    # "'list' object has no attribute 'get'".
+    offline_dev = UniFiSiteManagerProvider._normalize_integration_device(
+        overview={
+            "id": "dev-offline-1",
+            "name": "Branch Switch",
+            "model": "USW-24-PoE",
+            "macAddress": "74:ac:b9:11:22:33",
+            "state": "OFFLINE",
+            "features": ["switching"],
+            "interfaces": ["ports"],
+        },
+        detail={},
+        stats={"interfaces": ["ports"], "uplink": []},
+    )
+    assert offline_dev.status == "offline"
+    assert offline_dev.device_type == "switch"
+    assert offline_dev.ports == []
+
+    # Regression: Firewall policy with null protocolFilter or list trafficFilter / string action
+    fw_rules = UniFiSiteManagerProvider._normalize_integration_firewall_policies(
+        [
+            {
+                "id": "p-odd",
+                "name": "Odd Policy",
+                "metadata": {"origin": "USER_DEFINED"},
+                "action": "ALLOW",
+                "source": {"zoneId": "z1", "trafficFilter": []},
+                "destination": {"zoneId": "z2", "portFilter": [], "trafficFilter": None},
+                "ipProtocolScope": {"protocolFilter": None},
+            }
+        ],
+        {"z1": "Internal", "z2": "External"},
+    )
+    assert len(fw_rules) == 1
+    assert fw_rules[0].action == "accept"
+    assert fw_rules[0].protocol == "all"
+
+    # Regression: ISP metrics where period.data.wan is a list of WAN entries
+    isp_pts = UniFiSiteManagerProvider._normalize_isp_metrics(
+        [
+            {
+                "hostId": "h1",
+                "periods": [
+                    {
+                        "metricTime": "2026-02-01T00:00:00Z",
+                        "data": {"wan": [{"avgLatency": 15.5, "packetLoss": 0.1, "ispName": "Comcast"}]},
+                    }
+                ],
+            }
+        ],
+        host_id="h1",
+    )
+    assert len(isp_pts) == 1
+    assert isp_pts[0].avg_latency_ms == 15.5
+
+    # Regression: nextToken cursor pagination + per-console proxy fallback + lightweight test_connection()
+    seen_paths: list[str] = []
+
+    def api_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        token = request.url.params.get("nextToken")
+        seen_paths.append(path)
+
+        if path == "/v1/hosts":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"id": "h1", "reportedState": {"name": "Client One"}},
+                        {"id": "h2", "reportedState": {"name": "Client Two"}},
+                    ]
+                },
+            )
+        if path == "/v1/sites":
+            if not token:
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [{"siteId": "s1", "hostId": "h1", "meta": {"name": "default", "desc": "Default"}}],
+                        "nextToken": "page-2",
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={"data": [{"siteId": "s2", "hostId": "h2", "meta": {"name": "default", "desc": "Default"}}]},
+            )
+        if path == "/v1/devices":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"hostId": "h1", "devices": [{"id": "d1", "name": "AP-1", "mac": "aa:bb:cc:00:00:01", "model": "U6 Pro"}]},
+                        {"hostId": "h2", "devices": [{"id": "d2", "name": "GW-2", "mac": "aa:bb:cc:00:00:02", "model": "UDM Pro"}]},
+                    ]
+                },
+            )
+        if path == "/ea/isp-metrics/5m":
+            return httpx.Response(200, json=[])
+        # Console h1 succeeds, returning a device overview with list `interfaces` and 404 detail
+        if path == "/v1/connector/consoles/h1/proxy/network/integration/v1/sites":
+            return httpx.Response(200, json=[{"id": "ns1", "internalReference": "default"}])
+        if path == "/v1/connector/consoles/h1/proxy/network/integration/v1/sites/ns1/devices":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "d1",
+                            "name": "AP-1",
+                            "model": "U6 Pro",
+                            "macAddress": "aa:bb:cc:00:00:01",
+                            "state": "OFFLINE",
+                            "interfaces": ["ports", "radios"],
+                        }
+                    ]
+                },
+            )
+        if path.startswith("/v1/connector/consoles/h1/proxy/network/integration/v1/"):
+            return httpx.Response(404)
+        # Console h2 fails with 502 on Cloud Connector proxy -> must fall back to cloud devices cleanly
+        if path.startswith("/v1/connector/consoles/h2/"):
+            return httpx.Response(502, json={"error": "bad gateway"})
+        return httpx.Response(404)
+
+    real_async_client = httpx.AsyncClient
+
+    def patched_async_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(api_handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", patched_async_client)
+
+    provider = UniFiSiteManagerProvider(credentials={"api_key": "work-key"})
+
+    # 1. test_connection() must discover both paginated sites without hitting console proxies
+    seen_paths.clear()
+    test_res = asyncio.run(provider.test_connection())
+    assert test_res == {"sites_discovered": 2, "devices_discovered": 2}
+    assert not any("/v1/connector/consoles/" in p for p in seen_paths)
+
+    # 2. fetch_snapshots() must succeed for both consoles (h1 offline list interfaces + h2 502 fallback)
+    progress_events: list[dict[str, Any]] = []
+    snaps = asyncio.run(provider.fetch_snapshots(on_progress=progress_events.append))
+    assert len(snaps) == 2
+    by_site = {s.external_site_id: s for s in snaps}
+    assert by_site["s1"].devices[0].name == "AP-1"
+    assert by_site["s2"].devices[0].name == "GW-2"
+    assert any(ev.get("stage") == "fetching_consoles" and ev.get("consoles_done") == 2 for ev in progress_events)
+
+
+def test_unifi_site_manager_skips_offline_consoles_and_non_protect_probes(monkeypatch):
+    requested_paths: list[str] = []
+
+    def api_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        requested_paths.append(path)
+        if path == "/v1/hosts":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "h-online-net-only",
+                            "reportedState": {
+                                "name": "Online Branch",
+                                "state": "connected",
+                                "controllers": [{"name": "network", "state": "active"}],
+                            },
+                        },
+                        {
+                            "id": "h-offline",
+                            "reportedState": {
+                                "name": "Offline Branch",
+                                "state": "disconnected",
+                                "controllers": [{"name": "network", "state": "inactive"}],
+                            },
+                        },
+                    ]
+                },
+            )
+        if path == "/v1/sites":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"siteId": "s-on", "hostId": "h-online-net-only", "meta": {"name": "default", "desc": "Default"}},
+                        {"siteId": "s-off", "hostId": "h-offline", "meta": {"name": "default", "desc": "Default"}},
+                    ]
+                },
+            )
+        if path == "/v1/devices":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {"hostId": "h-online-net-only", "devices": []},
+                        {"hostId": "h-offline", "devices": [{"id": "gw-off", "name": "Offline UDM", "mac": "aa:bb:cc:11:22:33", "model": "UDM Pro", "status": "offline"}]},
+                    ]
+                },
+            )
+        if path == "/ea/isp-metrics/5m":
+            return httpx.Response(200, json={"data": []})
+        if path == "/v1/connector/consoles/h-online-net-only/proxy/network/integration/v1/sites":
+            return httpx.Response(200, json={"data": [{"id": "ns-on", "internalReference": "default"}]})
+        if path == "/v1/connector/consoles/h-online-net-only/proxy/network/integration/v1/sites/ns-on/devices":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "id": "dev-off",
+                            "name": "Offline AP",
+                            "model": "U6-Lite",
+                            "macAddress": "aa:bb:cc:44:55:66",
+                            "state": "OFFLINE",
+                            "interfaces": ["ports", "radios"],
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    real_async_client = httpx.AsyncClient
+
+    def patched_async_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = httpx.MockTransport(api_handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", patched_async_client)
+
+    provider = UniFiSiteManagerProvider(credentials={"api_key": "work-key"})
+    snaps = asyncio.run(provider.fetch_snapshots())
+    assert len(snaps) == 2
+
+    # Offline console must skip proxy calls completely
+    assert not any("/consoles/h-offline/" in p for p in requested_paths)
+    # Online console without Protect controller or Protect cloud devices must skip Protect proxy calls
+    assert not any("/proxy/protect/" in p for p in requested_paths)
+    # Offline device must skip /statistics/latest
+    assert not any(p.endswith("/devices/dev-off/statistics/latest") for p in requested_paths)

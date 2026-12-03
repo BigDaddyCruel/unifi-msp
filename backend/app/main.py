@@ -98,10 +98,15 @@ from .services.firmware_service import (
 from .services.protect_service import fetch_protect_camera_snapshot
 from .services.scheduler import ConnectorScheduler
 from .services.sync_service import (
+    cancel_background_sync,
+    clear_sync_state,
     ensure_default_policy,
+    get_all_sync_statuses,
     get_effective_policy,
+    get_sync_status,
     re_audit_site_from_latest_snapshot,
     seed_demo_fleet_if_empty,
+    start_background_sync,
     sync_connector,
 )
 
@@ -495,19 +500,50 @@ def create_app() -> FastAPI:
         db.refresh(conn)
         return ConnectorOut.model_validate(conn)
 
+    @app.get("/api/connectors/sync-status")
+    def list_connector_sync_statuses(
+        _user: User = Depends(get_current_user),
+    ):
+        return get_all_sync_statuses()
+
+    @app.get("/api/connectors/{connector_id}/sync/status")
+    def get_connector_sync_status(
+        connector_id: int,
+        _user: User = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ):
+        conn = db.get(Connector, connector_id)
+        if not conn:
+            raise HTTPException(status_code=404, detail="Connector not found")
+        return get_sync_status(connector_id)
+
     @app.post("/api/connectors/{connector_id}/sync")
     async def trigger_sync(
         connector_id: int,
+        background: bool = False,
         user: User = Depends(require_role("tech")),
         db: Session = Depends(get_db),
     ):
         conn = db.get(Connector, connector_id)
         if not conn:
             raise HTTPException(status_code=404, detail="Connector not found")
+        if background:
+            return start_background_sync(conn.id, actor=f"manual:{user.email}")
         try:
             return await sync_connector(db, conn, actor=f"manual:{user.email}")
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Sync failed: {exc}") from exc
+
+    @app.post("/api/connectors/{connector_id}/sync/cancel")
+    def cancel_sync(
+        connector_id: int,
+        _user: User = Depends(require_role("tech")),
+        db: Session = Depends(get_db),
+    ):
+        conn = db.get(Connector, connector_id)
+        if not conn:
+            raise HTTPException(status_code=404, detail="Connector not found")
+        return cancel_background_sync(connector_id)
 
     @app.post("/api/connectors/{connector_id}/test")
     async def test_connector(
@@ -528,11 +564,11 @@ def create_app() -> FastAPI:
                 verify_tls=conn.verify_tls,
                 sync_counter=conn.sync_counter,
             )
-            snapshots = await provider.fetch_snapshots()
+            result = await provider.test_connection()
             return {
                 "ok": True,
-                "sites_discovered": len(snapshots),
-                "devices_discovered": sum(len(s.devices) for s in snapshots),
+                "sites_discovered": result["sites_discovered"],
+                "devices_discovered": result["devices_discovered"],
             }
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Connection test failed: {exc}") from exc
@@ -546,6 +582,7 @@ def create_app() -> FastAPI:
         conn = db.get(Connector, connector_id)
         if not conn:
             raise HTTPException(status_code=404, detail="Connector not found")
+        clear_sync_state(connector_id)
         site_ids = [s.id for s in conn.sites]
         if site_ids:
             run_ids = [

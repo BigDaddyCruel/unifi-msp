@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Command,
   Cpu,
@@ -16,6 +16,7 @@ import {
 import {
   applyChangeJob,
   assignClientPolicy,
+  cancelConnectorSync,
   createConnector,
   createFirmwarePlan,
   createPolicy,
@@ -31,6 +32,7 @@ import {
   downloadSiteExport,
   fetchChangeJobs,
   fetchClients,
+  fetchConnectorSyncStatuses,
   fetchConnectors,
   fetchFirmwareMatrix,
   fetchFirmwarePlans,
@@ -48,7 +50,7 @@ import {
   rollbackChangeJob,
   runFirmwareWaveAction,
   setStoredToken,
-  syncConnector,
+  startConnectorSync,
   testConnector,
   testWebhook,
   updateConnectorSchedule,
@@ -71,6 +73,7 @@ import type {
   ClientSummary,
   ConfigTemplate,
   Connector,
+  ConnectorSyncStatus,
   FirmwareMatrix,
   FirmwareRolloutPlan,
   FleetSummary,
@@ -97,6 +100,8 @@ export default function App() {
   const [selectedSiteId, setSelectedSiteId] = useState<number | null>(null);
   const [siteDetail, setSiteDetail] = useState<SiteDetail | null>(null);
   const [connectors, setConnectors] = useState<Connector[]>([]);
+  const [syncStatuses, setSyncStatuses] = useState<Record<number, ConnectorSyncStatus>>({});
+  const prevSyncStatusesRef = useRef<Record<number, ConnectorSyncStatus>>({});
   const [policies, setPolicies] = useState<PolicyProfile[]>([]);
   const [clients, setClients] = useState<ClientSummary[]>([]);
   const [rules, setRules] = useState<RuleCatalogItem[]>([]);
@@ -134,6 +139,18 @@ export default function App() {
       setFirmwareMatrix(fwMat);
       setFirmwarePlans(fwPlans);
 
+      try {
+        const rawStatuses = await fetchConnectorSyncStatuses();
+        const mapped: Record<number, ConnectorSyncStatus> = {};
+        for (const [k, v] of Object.entries(rawStatuses)) {
+          mapped[Number(k)] = v;
+        }
+        setSyncStatuses(mapped);
+        prevSyncStatusesRef.current = mapped;
+      } catch {
+        // Non-fatal if sync-status endpoint is unavailable
+      }
+
       const role = currentRole ?? user?.role;
       if (role === "admin") {
         try {
@@ -157,6 +174,91 @@ export default function App() {
     },
     [selectedSiteId, user?.role]
   );
+
+  const hasRunningSync = useMemo(
+    () => Object.values(syncStatuses).some((st) => st.status === "running"),
+    [syncStatuses]
+  );
+
+  const runningSync = useMemo(
+    () => Object.values(syncStatuses).find((st) => st.status === "running") ?? null,
+    [syncStatuses]
+  );
+
+  useEffect(() => {
+    if (!user || !hasRunningSync) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const raw = await fetchConnectorSyncStatuses();
+        if (cancelled) return;
+        const next: Record<number, ConnectorSyncStatus> = {};
+        for (const [k, v] of Object.entries(raw)) {
+          next[Number(k)] = v;
+        }
+        const prev = prevSyncStatusesRef.current;
+        let finishedMsg: string | null = null;
+        let shouldRefresh = false;
+        for (const [idStr, st] of Object.entries(next)) {
+          const prevSt = prev[Number(idStr)];
+          if (prevSt?.status === "running" && st.status !== "running") {
+            shouldRefresh = true;
+            if (st.status === "completed") {
+              finishedMsg = st.message || "Sync complete.";
+            } else if (st.status === "failed") {
+              finishedMsg = st.error ? `Error: ${st.error}` : st.message || "Error: Sync failed.";
+            } else if (st.status === "cancelled") {
+              finishedMsg = "Sync cancelled.";
+            }
+          } else if (st.status === "running" && st.sites_saved > (prevSt?.sites_saved ?? 0)) {
+            shouldRefresh = true;
+          }
+        }
+        prevSyncStatusesRef.current = next;
+        setSyncStatuses(next);
+        if (shouldRefresh) {
+          await refreshAll(selectedSiteId);
+        }
+        if (finishedMsg) {
+          setStatusMsg(finishedMsg);
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [user, hasRunningSync, refreshAll, selectedSiteId]);
+
+  const handleStartSync = useCallback(async (connectorId: number) => {
+    try {
+      const st = await startConnectorSync(connectorId);
+      setSyncStatuses((prev) => {
+        const next = { ...prev, [connectorId]: st };
+        prevSyncStatusesRef.current = next;
+        return next;
+      });
+      setStatusMsg(st.message || "Background sync started...");
+    } catch (err) {
+      setStatusMsg(`Error: ${err instanceof Error ? err.message : "Failed to start sync"}`);
+    }
+  }, []);
+
+  const handleCancelSync = useCallback(async (connectorId: number) => {
+    try {
+      const st = await cancelConnectorSync(connectorId);
+      setSyncStatuses((prev) => {
+        const next = { ...prev, [connectorId]: st };
+        prevSyncStatusesRef.current = next;
+        return next;
+      });
+      setStatusMsg("Cancelling sync...");
+    } catch (err) {
+      setStatusMsg(`Error: ${err instanceof Error ? err.message : "Failed to cancel sync"}`);
+    }
+  }, []);
 
   useEffect(() => {
     if (getStoredToken()) {
@@ -294,12 +396,7 @@ export default function App() {
         id: "sync-primary",
         group: "Action",
         label: `Sync & Audit: ${connectors[0].name}`,
-        run: () =>
-          runBusy(async () => {
-            const res = await syncConnector(connectors[0].id);
-            await refreshAll(selectedSiteId);
-            return `Synced ${res.synced_sites} site(s), ${res.drift_events} drift event(s).`;
-          }),
+        run: () => handleStartSync(connectors[0].id),
       });
     }
 
@@ -334,7 +431,7 @@ export default function App() {
     }
 
     return list;
-  }, [connectors, fleet?.sites, prefs.showInspectorPane, prefs.showSitePane, refreshAll, selectedSiteId, siteDetail, updatePref]);
+  }, [connectors, fleet?.sites, handleStartSync, prefs.inspectorPosition, prefs.showInspectorPane, prefs.showSitePane, siteDetail, updatePref]);
 
   if (!user) {
     return (
@@ -439,19 +536,21 @@ export default function App() {
 
           {connectors[0] && (user.role === "admin" || user.role === "tech") && (
             <button
-              disabled={busy}
-              onClick={() =>
-                runBusy(async () => {
-                  const res = await syncConnector(connectors[0].id);
-                  await refreshAll(selectedSiteId);
-                  return `Synced ${res.synced_sites} site(s)` + (res.drift_events > 0 ? `, ${res.drift_events} drift event(s) detected.` : ".");
-                })
-              }
-              className="flex items-center gap-1.5 rounded-md bg-accent disabled:opacity-50 px-2.5 py-1 text-[11.5px] font-medium text-white"
-              title={`Sync ${connectors[0].name}`}
+              disabled={busy || hasRunningSync}
+              onClick={() => handleStartSync(connectors[0].id)}
+              className="flex items-center gap-1.5 rounded-md bg-accent disabled:opacity-60 px-2.5 py-1 text-[11.5px] font-medium text-white"
+              title={runningSync ? runningSync.message : `Sync ${connectors[0].name}`}
             >
-              <RefreshCw className="h-3 w-3" />
-              {busy ? "Working..." : "Sync Now"}
+              <RefreshCw className={`h-3 w-3 ${hasRunningSync ? "animate-spin" : ""}`} />
+              {runningSync
+                ? runningSync.stage === "saving" && runningSync.sites_total > 0
+                  ? `Saving ${runningSync.sites_saved}/${runningSync.sites_total}`
+                  : runningSync.consoles_total > 0
+                    ? `Syncing ${runningSync.consoles_done}/${runningSync.consoles_total}`
+                    : "Syncing..."
+                : busy
+                  ? "Working..."
+                  : "Sync Now"}
             </button>
           )}
 
@@ -557,14 +656,10 @@ export default function App() {
           <ConnectorsView
             user={user}
             connectors={connectors}
+            syncStatuses={syncStatuses}
             busy={busy}
-            onSync={async (id) =>
-              runBusy(async () => {
-                const res = await syncConnector(id);
-                await refreshAll(selectedSiteId);
-                return `Sync complete: ${res.synced_sites} site(s), ${res.drift_events} drift event(s).`;
-              })
-            }
+            onSync={handleStartSync}
+            onCancelSync={handleCancelSync}
             onTest={async (id) =>
               runBusy(async () => {
                 const res = await testConnector(id);
@@ -821,6 +916,14 @@ export default function App() {
             {firmwareMatrix && (
               <button onClick={() => setTab("firmware")} className="hover:text-[#e4e7ec]">
                 FW {firmwareMatrix.summary.compliance_pct}%
+              </button>
+            )}
+            {runningSync && (
+              <button
+                onClick={() => setTab("connectors")}
+                className="text-accent hover:underline truncate max-w-[320px]"
+              >
+                {runningSync.message || "Syncing..."}
               </button>
             )}
             {busy && <span className="text-[#e4e7ec]">BUSY</span>}

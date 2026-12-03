@@ -363,6 +363,27 @@ export interface Connector {
   last_error: string | null;
 }
 
+export interface ConnectorSyncStatus {
+  connector_id: number;
+  status: "idle" | "running" | "completed" | "failed" | "cancelled";
+  stage: string;
+  message: string;
+  consoles_done: number;
+  consoles_total: number;
+  sites_total: number;
+  sites_saved: number;
+  started_at: string | null;
+  updated_at: string | null;
+  finished_at: string | null;
+  error: string | null;
+  result: {
+    connector_id: number;
+    synced_sites: number;
+    drift_events: number;
+    sync_counter: number;
+  } | null;
+}
+
 export interface PolicySettings {
   approved_dns_servers: string[];
   max_firmware_age_days: number;

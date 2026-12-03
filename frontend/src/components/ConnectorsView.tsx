@@ -1,12 +1,14 @@
 import { useState } from "react";
-import { Play, Plus, RefreshCw, Trash2 } from "lucide-react";
-import type { Connector, User } from "../types";
+import { Play, Plus, RefreshCw, Square, Trash2 } from "lucide-react";
+import type { Connector, ConnectorSyncStatus, User } from "../types";
 
 interface Props {
   user: User;
   connectors: Connector[];
+  syncStatuses: Record<number, ConnectorSyncStatus>;
   busy: boolean;
   onSync: (id: number) => Promise<void>;
+  onCancelSync: (id: number) => Promise<void>;
   onTest: (id: number) => Promise<void>;
   onDelete: (id: number) => Promise<void>;
   onUpdateSchedule: (id: number, syncIntervalMinutes: number) => Promise<void>;
@@ -32,11 +34,26 @@ function formatScheduleLabel(minutes: number): string {
   return match ? match.label : `${minutes}m`;
 }
 
+function computeSyncProgressPct(st: ConnectorSyncStatus): number | null {
+  if (st.stage === "saving" && st.sites_total > 0) {
+    return Math.min(100, Math.round(80 + (st.sites_saved / st.sites_total) * 20));
+  }
+  if (st.stage === "fetching_consoles" && st.consoles_total > 0) {
+    return Math.min(80, Math.round(10 + (st.consoles_done / st.consoles_total) * 70));
+  }
+  if (st.stage === "discovering") {
+    return 8;
+  }
+  return null;
+}
+
 export function ConnectorsView({
   user,
   connectors,
+  syncStatuses,
   busy,
   onSync,
+  onCancelSync,
   onTest,
   onDelete,
   onUpdateSchedule,
@@ -93,12 +110,31 @@ export function ConnectorsView({
               {connectors.map((c) => {
                 const interval = c.sync_interval_minutes ?? 0;
                 const hasCustomOption = !SCHEDULE_OPTIONS.some((opt) => opt.value === interval);
+                const syncSt = syncStatuses[c.id];
+                const isSyncing = syncSt?.status === "running";
+                const progressPct = isSyncing && syncSt ? computeSyncProgressPct(syncSt) : null;
                 return (
                 <tr key={c.id} className="hover:bg-[#15181e]">
                   <td className="py-2 px-3">
                     <div className="font-medium text-[#e4e7ec]">{c.name}</div>
                     <div className="font-mono text-[11px] text-[#7e8796] truncate max-w-[280px]">{c.base_url}</div>
-                    {c.last_error && <div className="font-mono text-[11px] text-red-400 mt-0.5">{c.last_error}</div>}
+                    {isSyncing && syncSt && (
+                      <div className="mt-1.5 space-y-1 max-w-[360px]">
+                        <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-accent">
+                          <span className="truncate">{syncSt.message || "Syncing..."}</span>
+                          {progressPct !== null && <span className="shrink-0">{progressPct}%</span>}
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-[#1e222a] overflow-hidden">
+                          <div
+                            className="h-full bg-accent transition-all duration-300"
+                            style={{ width: `${progressPct ?? 15}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {!isSyncing && c.last_error && (
+                      <div className="font-mono text-[11px] text-red-400 mt-0.5">{c.last_error}</div>
+                    )}
                   </td>
                   <td className="py-2 px-2 font-mono text-[11.5px] text-[#9ca3af]">{c.provider_type}</td>
                   <td className="py-2 px-2 font-mono text-[12px] text-[#d1d5db]">{c.sync_counter}</td>
@@ -106,7 +142,7 @@ export function ConnectorsView({
                     {isAdmin ? (
                       <select
                         value={interval}
-                        disabled={busy}
+                        disabled={busy || isSyncing}
                         onChange={(e) => onUpdateSchedule(c.id, Number(e.target.value))}
                         aria-label={`Polling schedule for ${c.name}`}
                         className="rounded-md border border-[#2a2f38] bg-[#0d0e11] px-2 py-1 font-mono text-[11.5px] text-[#e4e7ec] focus-accent disabled:opacity-50"
@@ -123,7 +159,13 @@ export function ConnectorsView({
                     )}
                   </td>
                   <td className="py-2 px-2 font-mono text-[11px] text-[#8b93a0]">
-                    {c.last_sync_at ? new Date(c.last_sync_at).toLocaleString() : "Never"}
+                    {isSyncing ? (
+                      <span className="text-accent">Syncing now...</span>
+                    ) : c.last_sync_at ? (
+                      new Date(c.last_sync_at).toLocaleString()
+                    ) : (
+                      "Never"
+                    )}
                   </td>
                   <td className="py-2 px-3 text-right whitespace-nowrap">
                     <div className="inline-flex items-center gap-1">
@@ -131,21 +173,32 @@ export function ConnectorsView({
                         <>
                           <button
                             onClick={() => onTest(c.id)}
-                            disabled={busy}
-                            className="inline-flex items-center gap-1 rounded-md border border-[#2a2f38] bg-[#171a20] hover:bg-[#232730] px-2 py-1 text-[11.5px] text-[#d1d5db]"
+                            disabled={busy || isSyncing}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#2a2f38] bg-[#171a20] hover:bg-[#232730] disabled:opacity-50 px-2 py-1 text-[11.5px] text-[#d1d5db]"
                             title="Test read-only connectivity without saving snapshot"
                           >
                             <Play className="h-3 w-3" />
                             Test
                           </button>
-                          <button
-                            onClick={() => onSync(c.id)}
-                            disabled={busy}
-                            className="inline-flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-[11.5px] font-medium text-white"
-                          >
-                            <RefreshCw className="h-3 w-3" />
-                            Sync
-                          </button>
+                          {isSyncing ? (
+                            <button
+                              onClick={() => onCancelSync(c.id)}
+                              className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 px-2 py-1 text-[11.5px] font-medium text-red-300"
+                              title="Cancel running sync"
+                            >
+                              <Square className="h-3 w-3" />
+                              Cancel
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => onSync(c.id)}
+                              disabled={busy}
+                              className="inline-flex items-center gap-1 rounded-md bg-accent disabled:opacity-50 px-2 py-1 text-[11.5px] font-medium text-white"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              Sync
+                            </button>
+                          )}
                         </>
                       )}
                       {isAdmin && (

@@ -8,7 +8,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from ..models import Site, Snapshot
-from .change_engine import _sanitize_error, _site_manager_auth
+from .change_engine import _fetch_all_site_manager_sites, _sanitize_error, _site_manager_auth
 
 
 def _demo_camera_svg(site_name: str, cam: dict[str, Any], high_quality: bool) -> bytes:
@@ -53,10 +53,7 @@ async def _resolve_console_id(
     headers: dict[str, str],
     external_site_id: str,
 ) -> str:
-    sites_resp = await client.request("GET", f"{base_url}/v1/sites", headers=headers)
-    if not sites_resp.is_success:
-        raise RuntimeError(f"Failed to query /v1/sites (HTTP {sites_resp.status_code})")
-    sites_data = (sites_resp.json() or {}).get("data", [])
+    sites_data = await _fetch_all_site_manager_sites(client, base_url, headers)
     matched_site = next(
         (s for s in sites_data if str(s.get("siteId") or s.get("id")) == str(external_site_id)),
         None,
