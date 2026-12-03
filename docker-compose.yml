@@ -1,0 +1,21 @@
+services:
+  netposture:
+    build: .
+    container_name: netposture
+    ports:
+      - "8000:8000"
+    environment:
+      NETPOSTURE_ENV: production
+      NETPOSTURE_DATABASE_URL: sqlite:////data/netposture.db
+      NETPOSTURE_ENCRYPTION_KEY: ${NETPOSTURE_ENCRYPTION_KEY:-change-me-generate-32-byte-base64-key}
+      NETPOSTURE_JWT_SECRET: ${NETPOSTURE_JWT_SECRET:-change-me-generate-random-jwt-secret}
+      NETPOSTURE_ADMIN_EMAIL: ${NETPOSTURE_ADMIN_EMAIL:-admin@msp.local}
+      NETPOSTURE_ADMIN_PASSWORD: ${NETPOSTURE_ADMIN_PASSWORD:-changeme-admin-123}
+      NETPOSTURE_BRAND_NAME: ${NETPOSTURE_BRAND_NAME:-NetPosture MSP}
+      NETPOSTURE_SEED_DEMO: ${NETPOSTURE_SEED_DEMO:-true}
+    volumes:
+      - netposture_data:/data
+    restart: unless-stopped
+
+volumes:
+  netposture_data:
